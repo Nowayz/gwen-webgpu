@@ -89,6 +89,15 @@ export class Base extends Listener {
 		this.cursor = CursorType.Normal;
 		/** Counted by childrenSize() / sizeToChildren(). */
 		this.includeInSize = true;
+		// How a LayoutFlow parent places this control (as `dock` is for docking); see LayoutFlow.
+		/** Take the space left over in the row. */
+		this.flowStretch = false;
+		/** Width needed before stretching; unset, that is 0 when stretching and the control's width otherwise. @type {number|undefined} */
+		this.flowBasis = undefined;
+		/** Never start a new row between this control and the next. */
+		this.flowKeepWithNext = false;
+		/** A row to itself, as wide as the flow. */
+		this.flowFullRow = false;
 		/** Free-form storage for application data. */
 		this.userData = new Map();
 
@@ -328,11 +337,13 @@ export class Base extends Listener {
 	moveTo(x, y) {
 		const parent = this._parent;
 		if (this.restrictToParent && parent) {
-			const p = this._padding, m = parent._margin;
-			if (x - p.left < m.left) x = m.left + p.left;
-			if (y - p.top < m.top) y = m.top + p.top;
-			if (x + this._w + p.right > parent._w - m.right) x = parent._w - m.right - this._w - p.right;
-			if (y + this._h + p.bottom > parent._h - m.bottom) y = parent._h - m.bottom - this._h - p.bottom;
+			// Kept inside the parent's rectangle, less this control's own padding (which is how
+			// a scroll bar keeps its knob between its buttons). GWEN measured from the parent's
+			// margin instead, which is room outside the parent: a slider given a margin could
+			// not reach either end. Too large to fit, it stays at the near edge.
+			const p = this._padding;
+			x = Math.max(p.left, Math.min(x, parent._w - this._w - p.right));
+			y = Math.max(p.top, Math.min(y, parent._h - this._h - p.bottom));
 		}
 		this.setBounds(x, y, this._w, this._h);
 	}
@@ -484,11 +495,33 @@ export class Base extends Listener {
 	/** Called on every layout pass, after the children were docked and laid out. */
 	postLayout(_skin) {}
 
+	/**
+	 * Works out the inner bounds as docking is about to leave them, without moving anything.
+	 * layout() runs before the children are docked, and what it places against the inner
+	 * bounds (position()) would otherwise go by the room there was at the previous pass: a
+	 * control resized in the last pass of a frame kept such children where the old size put them.
+	 */
+	#measureInner() {
+		const pad = this._padding, kids = this.children;
+		let x = pad.left, y = pad.top, w = this._w - pad.left - pad.right, h = this._h - pad.top - pad.bottom;
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i], dock = child._dock;
+			if (child._hidden || !dock || dock & Pos.Fill) continue;
+			const m = child._margin;
+			if (dock & Pos.Top) { const used = m.top + m.bottom + child._h; y += used; h -= used; }
+			if (dock & Pos.Left) { const used = m.left + m.right + child._w; x += used; w -= used; }
+			if (dock & Pos.Right) w -= m.left + m.right + child._w;
+			if (dock & Pos.Bottom) h -= m.top + m.bottom + child._h;
+		}
+		this._innerBounds.set(x, y, w, h);
+	}
+
 	recurseLayout(skin) {
 		if (this._skin) skin = this._skin;
 		if (this._hidden) return;
 		if (this._needsLayout) {
 			this._needsLayout = false;
+			this.#measureInner();
 			this.layout(skin);
 		}
 

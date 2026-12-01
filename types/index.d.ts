@@ -63,7 +63,7 @@ export { Properties, PropertyRow, PropertyTree, PropertyBase, PropertyText, Prop
 export { CollapsibleCategory, CollapsibleList } from './controls/Collapsible.js';
 export { ColorLerpBox, ColorSlider, ColorDisplay, ColorPicker, HSVColorPicker } from './controls/Color.js';
 export { CrossSplitter, SplitterVertical, SplitterHorizontal } from './controls/Splitters.js';
-export { Highlight, Rectangle, GroupBox, ProgressBar, RichLabel, PageControl, StatusBar, ToolBarButton, ToolBarStrip, FieldLabel, FilePicker, FolderPicker, LayoutPosition, LayoutCenter, LayoutTile, } from './controls/Misc.js';
+export { Highlight, Rectangle, GroupBox, ProgressBar, RichLabel, PageControl, StatusBar, ToolBarButton, ToolBarStrip, FieldLabel, FilePicker, FolderPicker, LayoutPosition, LayoutCenter, LayoutTile, LayoutFlow, } from './controls/Misc.js';
 export { Dialogs } from './util/Dialogs.js';
 export { ControlFactory, ControlFactoryBase, FactoryProperty } from './util/ControlFactory.js';
 export { ImportExport, DesignerFormat, getExportableChildren } from './util/ImportExport.js';

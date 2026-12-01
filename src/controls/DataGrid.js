@@ -5,10 +5,10 @@ import { Input } from '../input/Input.js';
 import { Base } from './Base.js';
 import { Label } from './Label.js';
 import { VirtualList } from './VirtualList.js';
+import { fitText } from './Text.js';
 
 const RESIZE_ZONE = 4;
 const CELL_PADDING = 4;
-const ELLIPSIS = '…';
 
 /**
  * @typedef {object} ColumnSpec
@@ -676,16 +676,4 @@ export class DataGrid extends Base {
 			r.popClip();
 		});
 	}
-}
-
-/** `text`, shortened with an ellipsis to fit `width`; returns [text, its width]. */
-function fitText(r, font, text, width) {
-	const full = r.measureText(font, text).x;
-	if (full <= width) return [text, full];
-	const offsets = r.textOffsets(font, text), dots = r.measureText(font, ELLIPSIS).x;
-	let n = text.length;
-	while (n > 0 && offsets[n] + dots > width) n--;
-	// Do not split a surrogate pair.
-	if (n > 0 && /[\ud800-\udbff]/.test(text[n - 1])) n--;
-	return [text.slice(0, n).trimEnd() + ELLIPSIS, offsets[n] + dots];
 }

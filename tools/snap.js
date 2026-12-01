@@ -1,5 +1,7 @@
-// Injected by tools/shot.py: renders the GUI into an offscreen texture and returns it as a PNG data URL.
-globalThis.snap = async function snap() {
+// Injected by the browser tools: renders the GUI into an offscreen texture and returns it as a PNG
+// data URL. By default it takes the page's `canvas` and `renderer`; pass others for an overlay
+// (`snap(gui.canvas, gui.renderer)`), of which only the GUI is drawn, not the scene under it.
+globalThis.snap = async function snap(canvas = globalThis.canvas, renderer = globalThis.renderer) {
 	const el = document.getElementById('gui'), d = renderer.device, w = el.width, h = el.height;
 	const tex = d.createTexture({ size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
 	renderer.output = { view: tex.createView(), width: w, height: h, format: 'rgba8unorm', clearColor: { r: 0.17, g: 0.18, b: 0.21, a: 1 } };

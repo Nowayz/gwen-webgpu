@@ -34,7 +34,8 @@ new Button(canvas).set({ text: 'Hello', dock: Pos.Top }).onPress.add(() => conso
 
 Run the demos by serving this folder (`npm install` first, for three.js, then
 `python3 -m http.server`) and opening the [controls demo](demo/index.html) (every control, with
-skin and theme switching) or the [three.js overlay demo](demo/three.html).
+skin and theme switching), the [gallery](demo/gallery.html) (the newer controls on one page that
+wraps to the window; add `?skin=light`) or the [three.js overlay demo](demo/three.html).
 
 ## Over a three.js scene
 
@@ -70,7 +71,7 @@ library itself never imports three.js.
 
 | Area | Classes |
 | --- | --- |
-| GWEN controls | `Label`, `Button`, `CheckBox`, `RadioButton`, `TextBox` (+ numeric, multi-line, password), `NumericUpDown`, `ComboBox`, `ListBox`, `Menu`/`MenuStrip`, `WindowControl`, `TabControl`, `DockBase`, `ScrollControl`, `TreeControl`, `Properties`/`PropertyTree`, sliders, colour pickers, `ProgressBar`, `GroupBox`, `PageControl`, splitters, `StatusBar`, `RichLabel`, `CollapsibleList`, file/folder pickers, layout helpers |
+| GWEN controls | `Label`, `Button`, `CheckBox`, `RadioButton`, `TextBox` (+ numeric, multi-line, password), `NumericUpDown`, `ComboBox`, `ListBox`, `Menu`/`MenuStrip`, `WindowControl`, `TabControl`, `DockBase`, `ScrollControl`, `TreeControl`, `Properties`/`PropertyTree`, sliders, colour pickers, `ProgressBar`, `GroupBox`, `PageControl`, splitters, `StatusBar`, `RichLabel`, `CollapsibleList`, file/folder pickers, layout helpers (`LayoutFlow` wraps rows like a paragraph) |
 | Data | `DataGrid` (headers, sorting, filtering, column resizing, multi-selection), `VirtualList`, `TreeView`, `Console` — all virtualised: 100,000s of rows cost what the visible ones cost |
 | Input | `ToggleSwitch`, `SpinBox` (drag to scrub, type `2*pi`), `Knob`, `SearchBox`, `SplitButton`, `DatePicker`, `Calendar`, `ColorEditor` (with alpha) |
 | Feedback | `Toast`, `MessageBox`, `Dialogs.alert / confirm / prompt / choose` (promises) |
@@ -170,6 +171,38 @@ right click, and tooltips wait half a second.
 - **Tooltips** cover a control and everything inside it, and work on controls
   that let the mouse through, such as labels.
 
+## When there is not enough room
+
+Nothing should end in half a letter or slide out of its panel. What a control
+does instead depends on what it holds:
+
+- **Rows of controls wrap.** `LayoutFlow` lays its children out in a row and
+  starts a new one when the next child does not fit; it is as tall as its rows,
+  so dock it to the top or bottom of what it belongs to. Per child:
+  `flowStretch` (take the room left over), `flowBasis` (the width needed before
+  stretching), `flowKeepWithNext` (a caption stays with its field) and
+  `flowFullRow`. The tool bars of `TextureView` and `Console` are flows.
+
+  ```js
+  const bar = new LayoutFlow(panel);
+  bar.dock = Pos.Top;
+  const status = new Label(bar);
+  status.flowStretch = true;          // the buttons after it wrap below when the panel is narrow
+  status.ellipsis = true;
+  ```
+- **Text is shortened.** `label.ellipsis = true` ends text that does not fit in
+  "…" (`label.truncated` tells when); `StatusBar` and the names in a
+  `TweakPanel` do this, and a shortened name shows in full as a tooltip.
+- **Pages scroll.** `scroll.fitWidth = true` gives scrolled content the width
+  of the view, for content that wraps and scrolls one way (`demo/gallery.html`
+  is a `LayoutFlow` in such a scroll area). Tab strips along the top or bottom
+  scroll by two arrows when their tabs do not fit, toasts are never wider than
+  the canvas, and a progress bar too small for its percentage shows none.
+- `npm run test:clip` loads the demos and every page of the unit test at
+  several window sizes, pixel ratios and interface scales, and reports any
+  control or text that is cut off (`tools/clip_audit.js` can be loaded into
+  your own page: `clipAudit(canvas, G)` returns what it finds).
+
 ## Themes
 
 ```js
@@ -178,15 +211,20 @@ skin.applyTheme({ palette: { accent: '#ff7a1a' }, metrics: { radius: 6 } });   /
 localStorage.theme = JSON.stringify(skin.theme());
 ```
 
+Captions and status lines use `label.makeColorDim()`, the skin's secondary text
+colour. (GWEN's `makeColorBright()` is still there; in the textured skin it is
+white, meant for text on that skin's dark panels.)
+
 ## Development
 
-- `npm test` – 80 headless tests (layout, input, text, every control family, the new features) against the null renderer.
+- `npm test` – 101 headless tests (layout, input, text, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
 - `npm run test:browser` – drives both demos in headless Chrome through real WebGPU with real mouse and
   keyboard events (about 125 checks: interaction, replay correctness, device loss, fractional pixel ratios, the three.js overlay) and
   compares screenshots with `test/screenshots/` (`--update` rewrites them).
+- `npm run test:clip` – checks in headless Chrome that nothing is cut off (see "When there is not enough room").
 
 ## Known limits
 

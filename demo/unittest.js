@@ -4,12 +4,16 @@ import * as G from '../src/index.js';
 const { Pos, Color, Colors } = G;
 const ASSETS = new URL('./assets/', import.meta.url).href;
 
-/** One page of the unit test. */
-class Unit extends G.Base {
+/**
+ * One page of the unit test. The pages place their controls at fixed positions, so a page
+ * scrolls when the window (or a large interface scale) leaves it less room than it needs.
+ */
+class Unit extends G.ScrollControl {
 	constructor(parent, app) {
 		super(parent);
 		this.app = app;
 		this.dock = Pos.Fill;
+		this.innerPanel.margin = 0;
 		this.build();
 	}
 	print(text) { this.app.print(text); }
@@ -100,7 +104,8 @@ unit('Non-Interactive', 'ProgressBar', (u) => {
 	bar(110, 140, 200, 20, 1, p => { p.autoLabel = false; });
 	bar(110, 170, 200, 20, 0, p => { p.autoLabel = false; });
 	bar(110, 200, 200, 20, 0.5, p => { p.autoLabel = false; p.cycleSpeed = 0.5; });
-	[[20, 0.25], [45, 0.4], [70, 0.65]].forEach(([x, v]) => bar(x, 20, 20, 200, v, p => p.setVertical()));
+	// Upright bars: wide enough for their percentage, or (the thin one) without it.
+	[[10, 0.25, 34], [50, 0.4, 34], [90, 0.65, 12]].forEach(([x, v, w]) => bar(x, 20, w, 200, v, p => p.setVertical()));
 });
 
 unit('Non-Interactive', 'GroupBox', (u) => {
@@ -236,8 +241,8 @@ unit('Controls', 'Splitters', (u) => {
 	v.setScaling(false, 80);
 	const h = new G.SplitterHorizontal(u);
 	h.setBounds(270, 10, 260, 220);
-	h.setPanels(new G.Button(u).set({ text: 'Left', dock: Pos.Fill }), new G.Button(u).set({ text: 'Right (fixed 90)', dock: Pos.Fill }));
-	h.setScaling(true, 90);
+	h.setPanels(new G.Button(u).set({ text: 'Left', dock: Pos.Fill }), new G.Button(u).set({ text: 'Right (fixed 110)', dock: Pos.Fill }));
+	h.setScaling(true, 110);
 });
 
 unit('Controls', 'RadioButton', (u) => {
@@ -314,8 +319,8 @@ unit('Controls', 'MenuStrip', (u) => {
 	sub.addItem('Three').setAction(pick);
 	const hint = new G.Label(u).set({ text: 'Right-click anywhere on this page for a context menu.' });
 	hint.setBounds(10, 40, 400, 20);
-	u.mouseInputEnabled = true;
-	u.onMouseClickRight = (_x, _y, down) => {
+	// The page is a scroll area: its inner panel is the surface that is clicked.
+	u.innerPanel.onMouseClickRight = (_x, _y, down) => {
 		if (down) return;
 		const menu = new G.Menu(u.canvas).set({ deleteOnClose: true });
 		for (const t of ['Cut', 'Copy', 'Paste']) menu.addItem(t).setAction(pick);
@@ -414,8 +419,9 @@ unit('Containers', 'TabControl', (u) => {
 		tabs.addPage(name, b);
 	}
 	const dock = new G.DockBase(u);
-	dock.setBounds(330, 10, 220, 220);
-	dock.leftDock.width = 90;
+	dock.setBounds(330, 10, 260, 220);
+	// Wide enough for both of its tabs: a strip that is too narrow scrolls instead.
+	dock.leftDock.width = 120;
 	dock.leftDock.tabControl.addPage('Dock A', new G.Button(u).set({ text: 'A' }));
 	dock.leftDock.tabControl.addPage('Dock B', new G.Button(u).set({ text: 'B' }));
 	new G.Label(dock).set({ text: 'DockBase centre', dock: Pos.Fill, alignment: Pos.Center });
@@ -428,8 +434,8 @@ unit('Containers', 'ScrollControl', (u) => {
 		['Wide', 210, 10, () => {}, 200, 50],
 		['Tall', 310, 10, () => {}, 50, 200],
 		['No H scroll', 410, 10, c => c.setScroll(false, true)],
-		['Never hide', 10, 120, c => { c.autoHideBars = false; }, 50, 50],
-		['Bars: never hide, fits', 110, 120, c => { c.autoHideBars = false; }, 100, 100],
+		['Small', 10, 135, c => { c.autoHideBars = false; }, 50, 50],
+		['Same Size', 110, 135, c => { c.autoHideBars = false; }, 100, 100],
 	];
 	for (const [text, x, y, tweak, w = 200, h = 200] of variants) {
 		const c = new G.ScrollControl(u);
@@ -437,6 +443,7 @@ unit('Containers', 'ScrollControl', (u) => {
 		tweak(c);
 		new G.Button(c).set({ text }).setBounds(0, 0, w, h);
 	}
+	new G.Label(u).set({ text: 'Bars that stay when the content fits (autoHideBars off):' }).setBounds(10, 115, 400, 16);
 });
 
 unit('Containers', 'PageControl', (u) => {
@@ -841,7 +848,8 @@ unit('Tools', 'Performance', (u) => {
 		const s = renderer.stats ?? {};
 		if (Number.isFinite(s.gpuMs)) plot.push(s.gpuMs, 'gui gpu');
 		quads.pushAll({ drawn: (s.quads ?? 0) - (s.replayed ?? 0), replayed: s.replayed ?? 0 });
-		info.text = `${s.quads ?? 0} quads in ${s.drawCalls ?? 0} draw calls, ${s.passes ?? 0} passes; ${s.replayed ?? 0} quads replayed from the previous frame.` +
+		const count = (n, word, plural = word + 's') => `${n ?? 0} ${n === 1 ? word : plural}`;
+		info.text = `${count(s.quads, 'quad')} in ${count(s.drawCalls, 'draw call')}, ${count(s.passes, 'pass', 'passes')}; ${count(s.replayed, 'quad')} replayed from the previous frame.` +
 			(renderer.gpuTimer ? '' : ' (GPU timing needs the timestamp-query feature.)');
 		return true;
 	}));

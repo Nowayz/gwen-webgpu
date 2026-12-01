@@ -29,6 +29,11 @@ export declare class ScrollControl extends Base {
     };
     /** Hide scroll bars when the content fits (otherwise they are shown disabled). */
     autoHideBars: boolean;
+    /**
+     * Give the undocked content the width of the view, for content that wraps to the width
+     * it is given (text, a LayoutFlow) and scrolls up and down only. Use with setScroll(false, true).
+     */
+    fitWidth: boolean;
     _vbar: VerticalScrollBar;
     _hbar: HorizontalScrollBar;
     _innerPanel: Base;
@@ -75,6 +80,10 @@ export declare class ScrollControl extends Base {
     /**
      * Size of the scrolled content, [width, height]: by default the extent of the visible
      * children. Override it when the size is known without measuring them.
+     *
+     * A docked child counts only in the direction it does not stretch in. Its size in the
+     * other one is that of the inner panel, and a panel measured by what follows it would
+     * never get smaller again.
      */
     contentExtent(): number[];
     updateScrollBars(): void;

@@ -73,6 +73,17 @@ export class Label extends Base {
 
 	get wrap() { return this._text.wrap; }
 	set wrap(b) { this._text.wrap = b; }
+
+	/**
+	 * Show text that is too wide for the label with "…" at its end, instead of cutting it
+	 * off mid-letter. `truncated` tells whether that is happening.
+	 */
+	get ellipsis() { return this._text.ellipsis; }
+	set ellipsis(b) {
+		this._text.ellipsis = b;
+		this.invalidate();
+	}
+	get truncated() { return this._text.truncated; }
 	/** Keep the label exactly as tall as its (wrapped) text, e.g. for paragraphs docked to the top. */
 	get fitHeight() { return !!this._fitHeight; }
 	set fitHeight(b) {
@@ -82,16 +93,23 @@ export class Label extends Base {
 
 	// These pick one of the skin's label colours by role, so the colour follows theme changes.
 	makeColorNormal() { this.#role(null); }
+	/** GWEN's "bright": in the textured skin that is white, for text on its dark panels. */
 	makeColorBright() { this.#role('bright'); }
 	makeColorDark() { this.#role('dark'); }
 	makeColorHighlight() { this.#role('highlight'); }
+	/** Secondary text (captions, units, status lines): quieter than normal, readable on every skin's ordinary backgrounds. */
+	makeColorDim() { this.#role('dim'); }
 	#colorRole = null;
+	#roleColor() {
+		const k = this.skin.colors;
+		return this.#colorRole === 'dim' ? k.textDim : k.label[this.#colorRole];
+	}
 	#role(role) {
 		this.#colorRole = role;
-		this.textColor = role ? this.skin.colors.label[role] : null;
+		this.textColor = role ? this.#roleColor() : null;
 	}
 	updateColours() {
-		if (this.#colorRole) this.textColor = this.skin.colors.label[this.#colorRole];
+		if (this.#colorRole) this.textColor = this.#roleColor();
 		// Text that is disabled (itself, or by what it sits in) is drawn in the skin's
 		// disabled colour; controls with a look of their own for that state override this.
 		if (this._text) this._text.dimmed = this.disabled;
@@ -114,7 +132,9 @@ export class Label extends Base {
 	}
 
 	postLayout(_skin) {
-		this._text.position(this._align);
+		// Shortened text starts at the left, whatever the alignment: its beginning is what is shown.
+		const fits = !this._text.ellipsis || this._text.width <= this._innerBounds.w;
+		this._text.position(fits ? this._align : (this._align & ~(Pos.Right | Pos.CenterH)) | Pos.Left);
 		if (this.fitHeight) {
 			const p = this._padding, h = this._text.height + p.top + p.bottom;
 			if (h !== this._h) {

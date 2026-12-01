@@ -1,6 +1,24 @@
 import { Point, Rect, clamp } from '../core/types.js';
 import { Base } from './Base.js';
 
+const ELLIPSIS = '…';
+
+/**
+ * `text`, shortened with an ellipsis to fit `width` logical pixels in `font`.
+ * @param {import('../render/Renderer.js').Renderer} r
+ * @returns {[string, number]} the text to draw and its width
+ */
+export function fitText(r, font, text, width) {
+	const full = r.measureText(font, text).x;
+	if (full <= width) return [text, full];
+	const offsets = r.textOffsets(font, text), dots = r.measureText(font, ELLIPSIS).x;
+	let n = text.length;
+	while (n > 0 && offsets[n] + dots > width) n--;
+	// Do not split a surrogate pair.
+	if (n > 0 && /[\ud800-\udbff]/.test(text[n - 1])) n--;
+	return [text.slice(0, n).trimEnd() + ELLIPSIS, offsets[n] + dots];
+}
+
 /**
  * A run of text (Gwen::ControlsInternal::Text). Labels own exactly one.
  *
@@ -18,6 +36,9 @@ export class Text extends Base {
 		this._colorOverride = null;
 		/** Draw in the skin's disabled colour (see Label.updateColours). */
 		this._dimmed = false;
+		/** Shorten text that is wider than its parent with "…" (see Label.ellipsis). */
+		this._ellipsis = false;
+		this._fitted = null;
 		this._wrap = false;
 		this._textChanged = false;
 		/** @type {Text[]} */
@@ -71,6 +92,29 @@ export class Text extends Base {
 		this.redraw();
 	}
 
+	get ellipsis() { return this._ellipsis; }
+	set ellipsis(b) {
+		if (this._ellipsis === !!b) return;
+		this._ellipsis = !!b;
+		this.redraw();
+	}
+
+	/**
+	 * Room for the text inside the parent: from where the text starts to the end of what the
+	 * parent's padding and docked children (controls embedded in a status bar) leave free.
+	 */
+	get #room() {
+		const p = this._parent, pad = this._padding;
+		if (!p) return Infinity;
+		const b = p.innerBounds;
+		return b.x + b.w - Math.max(this._x, b.x) - pad.left - pad.right;
+	}
+
+	/** True while an ellipsis stands in for the end of the text. */
+	get truncated() {
+		return this._ellipsis && !this._wrap && !!this._string && this._w - this._padding.left - this._padding.right > this.#room + 0.5;
+	}
+
 	get wrap() { return this._wrap; }
 	set wrap(b) {
 		if (this._wrap === !!b) return;
@@ -119,7 +163,14 @@ export class Text extends Base {
 		if (this._wrap || !this._string || !this._font) return;
 		const r = skin.renderer;
 		r.setDrawColor(this._colorOverride ?? (this._dimmed ? skin.colors.button.disabled : this._color ?? skin.colors.label.default));
-		r.renderText(this._font, this._padding.left, this._padding.top, this._string);
+		let text = this._string;
+		if (this.truncated) {
+			// Fitted once per string and width, not once per frame.
+			const room = Math.max(0, this.#room), key = `${room}|${r.scale}|${r.pixelRatio}|${this._font.key}|${text}`;
+			if (this._fitted?.key !== key) this._fitted = { key, text: fitText(r, this._font, text, room)[0] };
+			text = this._fitted.text;
+		}
+		r.renderText(this._font, this._padding.left, this._padding.top, text);
 	}
 
 	// ------------------------------------------------------------------------------------------

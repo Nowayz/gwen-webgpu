@@ -90,6 +90,14 @@ export class ProgressBar extends Label {
 		this.redraw();
 	}
 
+	postLayout(skin) {
+		super.postLayout(skin);
+		// A percentage with its ends cut off reads as another number: a bar too small for
+		// its text (an upright one, usually) shows none.
+		const fits = this._text.width <= this._w && this._text.height <= this._h;
+		if (this._text.hidden === fits) this._text.hidden = !fits;
+	}
+
 	render(skin) { skin.drawProgressBar(this, this.horizontal, this._progress); }
 }
 
@@ -304,6 +312,8 @@ export class StatusBar extends Label {
 		this.dock = Pos.Bottom;
 		this.set({ padding: [2, 2, 2, 2] });
 		this.alignment = Pos.Left | Pos.CenterV;
+		// A status line longer than the bar ends in "…" rather than in half a letter.
+		this.ellipsis = true;
 	}
 	/** Embeds a control at the left or right end of the bar. */
 	addControl(control, right) {
@@ -477,6 +487,109 @@ export class LayoutTile extends Base {
 				x = b.x;
 				y += t.y;
 			}
+		}
+	}
+}
+
+/**
+ * Lays its undocked children out in a row and starts a new row whenever the next one does
+ * not fit, the way words fill a paragraph: a tool bar that wraps in a narrow panel instead
+ * of having its end cut off.
+ *
+ * The control is as tall as its rows need, so dock it to the top or bottom of what it
+ * belongs to. Per child, optionally:
+ *  - `flowStretch = true` – the child takes the space left over in its row;
+ *  - `flowBasis = n` – the width it needs before it is stretched (default: 0 for a
+ *    stretching child, else its width);
+ *  - `flowKeepWithNext = true` – never separated from the next child by a row break
+ *    (a caption and its field);
+ *  - `flowFullRow = true` – the child has a row to itself, as wide as the control.
+ *
+ * A child that stretches or has a `flowBasis` is never wider than the control: alone on its
+ * row and still too wide, it is made as wide as the row instead of being cut off.
+ *
+ * These are plain properties: after changing one on a flow that is already showing, call
+ * invalidate() on the flow.
+ */
+export class LayoutFlow extends Base {
+	constructor(parent, name) {
+		super(parent, name);
+		/** Space between neighbours in a row, and between rows. */
+		this.gap = 4;
+		this.rowGap = 4;
+		/** Rows start at the left (Pos.Left) or end at the right (Pos.Right). */
+		this.align = Pos.Left;
+		/** Where children of different heights sit in their row: Pos.Top, Pos.CenterV or Pos.Bottom. */
+		this.rowAlign = Pos.CenterV;
+		/** Grow and shrink to the height of the rows. */
+		this.fitHeight = true;
+		/** Number of rows at the last layout. */
+		this.rowCount = 0;
+	}
+
+	postLayout(_skin) {
+		const pad = this._padding, width = this._w - pad.left - pad.right, gap = this.gap;
+		const basis = c => c.flowBasis ?? (c.flowStretch ? 0 : c.width);
+		// Children that must stay together form one unit.
+		const units = [];
+		let open = null;
+		for (const child of this.children) {
+			if (child.hidden || child.dock !== Pos.None) continue;
+			if (open) open.push(child); else units.push((open = [child]));
+			if (!child.flowKeepWithNext) open = null;
+		}
+		const unitWidth = unit => unit.reduce((w, c) => w + basis(c), 0) + gap * (unit.length - 1);
+
+		let y = pad.top, rows = 0;
+		const place = row => {
+			const used = row.reduce((w, c) => w + basis(c), 0) + gap * (row.length - 1);
+			const stretching = row.filter(c => c.flowStretch), spare = Math.max(0, width - used);
+			const height = row.reduce((h, c) => Math.max(h, c.height), 0);
+			let x = pad.left + (stretching.length === 0 && this.align === Pos.Right ? spare : 0), share = spare;
+			for (const c of row) {
+				let w = basis(c);
+				if (c.flowStretch) {
+					// The spare room is split evenly; the last one takes what rounding left.
+					const extra = c === stretching.at(-1) ? share : Math.floor(spare / stretching.length);
+					share -= extra;
+					w += extra;
+				}
+				if (row.length === 1) {
+					if (c.flowFullRow) w = width;
+					// Alone in its row and still too wide: narrower rather than cut off, where
+					// the width is the flow's to set.
+					else if (c.flowStretch || c.flowBasis !== undefined) w = Math.min(w, width);
+				}
+				const slack = height - c.height;
+				const dy = this.rowAlign === Pos.Top ? 0 : this.rowAlign === Pos.Bottom ? slack : Math.round(slack / 2);
+				c.setBounds(x, y + dy, Math.max(1, w), c.height);
+				x += w + gap;
+			}
+			y += height + this.rowGap;
+			rows++;
+		};
+		let row = [], x = 0;
+		for (const unit of units) {
+			const w = unitWidth(unit), alone = unit.some(c => c.flowFullRow);
+			if (row.length && (alone || x + w > width)) {
+				place(row);
+				row = [];
+				x = 0;
+			}
+			row.push(...unit);
+			x += w + gap;
+			if (alone) {
+				place(row);
+				row = [];
+				x = 0;
+			}
+		}
+		if (row.length) place(row);
+		this.rowCount = rows;
+		const total = Math.max(1, (rows ? y - this.rowGap : pad.top) + pad.bottom);
+		if (this.fitHeight && this._h !== total) {
+			this.height = total;
+			this.invalidateParent();
 		}
 	}
 }

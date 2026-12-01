@@ -38,6 +38,7 @@ export declare class ProgressBar extends Label {
     get value(): number;
     set value(v: number);
     cycleThink(delta: any): void;
+    postLayout(skin: any): void;
     render(skin: any): void;
 }
 /**
@@ -167,6 +168,41 @@ export declare class LayoutTile extends Base {
     _tile: Point;
     constructor(parent: any, name: any);
     setTileSize(w: any, h: any): void;
+    postLayout(_skin: any): void;
+}
+/**
+ * Lays its undocked children out in a row and starts a new row whenever the next one does
+ * not fit, the way words fill a paragraph: a tool bar that wraps in a narrow panel instead
+ * of having its end cut off.
+ *
+ * The control is as tall as its rows need, so dock it to the top or bottom of what it
+ * belongs to. Per child, optionally:
+ *  - `flowStretch = true` – the child takes the space left over in its row;
+ *  - `flowBasis = n` – the width it needs before it is stretched (default: 0 for a
+ *    stretching child, else its width);
+ *  - `flowKeepWithNext = true` – never separated from the next child by a row break
+ *    (a caption and its field);
+ *  - `flowFullRow = true` – the child has a row to itself, as wide as the control.
+ *
+ * A child that stretches or has a `flowBasis` is never wider than the control: alone on its
+ * row and still too wide, it is made as wide as the row instead of being cut off.
+ *
+ * These are plain properties: after changing one on a flow that is already showing, call
+ * invalidate() on the flow.
+ */
+export declare class LayoutFlow extends Base {
+    /** Space between neighbours in a row, and between rows. */
+    gap: number;
+    rowGap: number;
+    /** Rows start at the left (Pos.Left) or end at the right (Pos.Right). */
+    align: number;
+    /** Where children of different heights sit in their row: Pos.Top, Pos.CenterV or Pos.Bottom. */
+    rowAlign: number;
+    /** Grow and shrink to the height of the rows. */
+    fitHeight: boolean;
+    /** Number of rows at the last layout. */
+    rowCount: number;
+    constructor(parent: any, name: any);
     postLayout(_skin: any): void;
 }
 export {};

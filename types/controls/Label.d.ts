@@ -41,13 +41,23 @@ export declare class Label extends Base {
     set textPadding(p: import('../core/types.js').MarginLike);
     get wrap(): boolean;
     set wrap(b: boolean);
+    /**
+     * Show text that is too wide for the label with "…" at its end, instead of cutting it
+     * off mid-letter. `truncated` tells whether that is happening.
+     */
+    get ellipsis(): boolean;
+    set ellipsis(b: boolean);
+    get truncated(): boolean;
     /** Keep the label exactly as tall as its (wrapped) text, e.g. for paragraphs docked to the top. */
     get fitHeight(): any;
     set fitHeight(b: any);
     makeColorNormal(): void;
+    /** GWEN's "bright": in the textured skin that is white, for text on its dark panels. */
     makeColorBright(): void;
     makeColorDark(): void;
     makeColorHighlight(): void;
+    /** Secondary text (captions, units, status lines): quieter than normal, readable on every skin's ordinary backgrounds. */
+    makeColorDim(): void;
     updateColours(): void;
     /** Caret rectangle before character `i`, in this label's space. */
     getCharacterPosition(i: any): any;

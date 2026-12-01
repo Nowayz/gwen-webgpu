@@ -486,7 +486,8 @@ export class MenuStrip extends Menu {
 
 	render(skin) { skin.drawMenuStrip(this); }
 	renderUnder(_skin) {}
-	layout(_skin) {}
+	// A bar keeps the height it was given; its titles fill it.
+	layout(_skin) { this.updateScrollBars(); }
 
 	onAddItem(item) {
 		item.dock = Pos.Left;

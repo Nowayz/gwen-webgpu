@@ -66,25 +66,37 @@ try {
 	const light = panel.addFolder('Sun');
 	light.add(sun, 'intensity', 0, 10);
 	light.add(sun, 'position', -10, 10, 0.1);
-	panel.add(params, 'showTopView').name('top view');
+	panel.add(params, 'showTopView').name('top view').onChange(() => arrange());
 	panel.add(params, 'reset').name('Reset camera');
 	let frameMs = 16;
 	panel.addPlot('frame', () => frameMs, { unit: ' ms', max: 33 });
 
 	const view = new G.TextureView(canvas);
-	view.setBounds(12, Math.max(390, innerHeight - 292), 320, 280);
 	view.setOptions({ srgb: true, checker: false });
 	const log = new G.Console(canvas);
-	log.setBounds(innerWidth - 492, innerHeight - 232, 480, 220);
 	const unhook = log.hookConsole();
 	console.info('three.js r' + THREE.REVISION + ' with GWEN on one GPUDevice');
 	addEventListener('pagehide', unhook);
+
+	// Everything is placed from the window's size, so that nothing ends up outside it: the
+	// texture view keeps to the bottom left, the panel scrolls in what is left above it, and
+	// the log gives way when the window is too narrow for it.
+	const arrange = () => {
+		const W = innerWidth, H = innerHeight, gap = 12;
+		const viewHeight = Math.round(Math.min(320, Math.max(160, H * 0.38)));
+		view.setBounds(gap, H - viewHeight - gap, Math.min(320, W - gap * 2), viewHeight);
+		panel.maxHeight = Math.max(60, (params.showTopView ? view.y - 8 : H - gap) - panel.y);
+		const logWidth = Math.min(480, W - view.right - gap * 2), logHeight = Math.min(220, H - gap * 2);
+		log.hidden = logWidth < 260;
+		log.setBounds(W - logWidth - gap, H - logHeight - gap, logWidth, logHeight);
+	};
+	arrange();
 
 	addEventListener('resize', () => {
 		camera.aspect = innerWidth / innerHeight;
 		camera.updateProjectionMatrix();
 		renderer.setSize(innerWidth, innerHeight);
-		log.setPos(innerWidth - 492, innerHeight - 232);
+		arrange();
 	});
 
 	let last = performance.now();

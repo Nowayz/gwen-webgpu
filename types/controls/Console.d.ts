@@ -1,5 +1,6 @@
 import { Event } from '../core/Event.js';
 import { Base } from './Base.js';
+import { LayoutFlow } from './Misc.js';
 import { SearchBox } from './SearchBox.js';
 import { VirtualList } from './VirtualList.js';
 declare class ConsoleRow extends Base {
@@ -72,9 +73,9 @@ export declare class Console extends Base {
     _countsShown: string;
     onEntryActivated: Event;
     onEntryAdded: Event;
-    _toolbar: Base;
-    _levelButtons: {};
+    _toolbar: LayoutFlow;
     _search: SearchBox;
+    _levelButtons: {};
     _list: ConsoleList;
     constructor(parent: any, name: any);
     get searchBox(): SearchBox;

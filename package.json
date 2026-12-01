@@ -27,7 +27,8 @@
 		"check": "tsc -p tsconfig.json",
 		"types": "tsc -p tsconfig.types.json",
 		"prepack": "npm run check && npm run types && npm test",
-		"test:fuzz": "node tools/fuzz.mjs"
+		"test:fuzz": "node tools/fuzz.mjs",
+		"test:clip": "python3 tools/clip_test.py"
 	},
 	"keywords": [
 		"gui",

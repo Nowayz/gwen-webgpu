@@ -140,11 +140,14 @@ class ToastStack extends Base {
 
 	layout(_skin) {
 		const canvas = this._parent, top = this.corner.startsWith('top'), right = this.corner.endsWith('right');
-		this.setBounds(right ? canvas.width - WIDTH - 12 : 12, 0, WIDTH, canvas.height);
+		// No wider than the canvas has room for: the message wraps to the width it gets.
+		const width = Math.max(1, Math.min(WIDTH, canvas.width - 24));
+		this.setBounds(right ? canvas.width - width - 12 : 12, 0, width, canvas.height);
 		// Newest nearest the corner; the others slide out of its way.
 		let y = top ? 12 : canvas.height - 12;
 		const toasts = this.children.filter(c => c instanceof Toast).reverse();
 		for (const t of toasts) {
+			if (t.width !== width) t.width = width;
 			const target = top ? y : y - t.height;
 			if (!this._offsets.has(t)) t.setPos(0, top ? target - 10 : target + 10);
 			if (this._offsets.get(t) !== target) {

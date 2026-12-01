@@ -270,7 +270,8 @@ export class TabControl extends Base {
 	#handleOverflow() {
 		const strip = this._strip, [left, right] = this._scroll;
 		const tabsWidth = strip.childrenSize().x;
-		const needed = tabsWidth > this._w && strip.dock === Pos.Top;
+		// Tabs along the top or the bottom scroll sideways when they do not all fit.
+		const needed = tabsWidth > this._w && (strip.dock === Pos.Top || strip.dock === Pos.Bottom) && !strip.hidden;
 		left.hidden = right.hidden = !needed;
 		if (!needed) {
 			this._scrollOffset = 0;
@@ -279,8 +280,16 @@ export class TabControl extends Base {
 		}
 		this._scrollOffset = clamp(this._scrollOffset, 0, tabsWidth - this._w + 32);
 		strip.margin = [-this._scrollOffset, 0, 0, 0];
-		left.setPos(this._w - 30, 5);
-		right.setPos(left.right, 5);
+		const y = strip.y + Math.max(0, Math.round((strip.height - left.height) / 2));
+		left.setPos(this._w - 30, y);
+		right.setPos(left.right, y);
+		// Above the tabs. Only when they are not there already: reordering asks for another
+		// layout, and two controls that each move to the front would take turns for ever.
+		const siblings = left._actualParent.children, n = siblings.length;
+		if (siblings[n - 2] !== left || siblings[n - 1] !== right) {
+			left.bringToFront();
+			right.bringToFront();
+		}
 	}
 }
 

@@ -65,18 +65,18 @@ async def main():
             check("click list entry switches page", await ev("app.currentName") == "Button")
 
             # --- button press / down / up events, hover state
-            await click_c("app.pages.Button.children[0]")
+            await click_c("app.pages.Button.getChildren()[0]")
             log = await ev("log.splice(0)")
             check("button onDown/onPress/onUp fire in order", [l.split(' (')[0] for l in log[-3:]] == ["Button Down", "Button Pressed", "Button Up"], str(log))
-            x, y = await center("app.pages.Button.children[0]")
+            x, y = await center("app.pages.Button.getChildren()[0]")
             await pg.mouse.move(x, y + OY); await pg.wait_for_timeout(80)
-            check("hover tracked", await ev("app.pages.Button.children[0].isHovered"))
-            await click_c("app.pages.Button.children[3]")
-            check("toggle button toggles", await ev("app.pages.Button.children[3].toggleState") is True)
-            await click_c("app.pages.Button.children[4]"); log = await ev("log.splice(0)")
+            check("hover tracked", await ev("app.pages.Button.getChildren()[0].isHovered"))
+            await click_c("app.pages.Button.getChildren()[3]")
+            check("toggle button toggles", await ev("app.pages.Button.getChildren()[3].toggleState") is True)
+            await click_c("app.pages.Button.getChildren()[4]"); log = await ev("log.splice(0)")
             check("disabled button ignores clicks", not any("Pressed" in l for l in log), str(log))
             # tooltip
-            x, y = await center("app.pages.Button.children[5]")
+            x, y = await center("app.pages.Button.getChildren()[5]")
             await pg.mouse.move(x, y + OY); await pg.mouse.move(x + 2, y + OY + 1); await pg.wait_for_timeout(150)
             check("tooltip waits before showing", not await ev("G.ToolTip.active"))
             await pg.wait_for_timeout(600)
@@ -87,7 +87,7 @@ async def main():
 
             # --- text box: focus, typing, caret keys, selection, clipboard
             await ev("app.select('TextBox')"); await pg.wait_for_timeout(200)
-            tb = "app.pages.TextBox.children.find(c => c instanceof G.TextBox)"
+            tb = "app.pages.TextBox.getChildren().find(c => c instanceof G.TextBox)"
             await click_c(tb)
             check("click focuses text box", await ev(f"{tb}.hasFocus"))
             await pg.keyboard.press("Control+a"); await pg.keyboard.type("Hello WebGPU"); await pg.wait_for_timeout(100)
@@ -108,7 +108,7 @@ async def main():
             check("held key repeats", await ev(f"{tb}.cursorPos") == before - 7, str(await ev(f"{tb}.cursorPos")))
             await pg.keyboard.press("Tab"); await pg.wait_for_timeout(100)
             check("tab moves focus to next text box", await ev(f"G.State.keyboardFocus !== {tb} && G.State.keyboardFocus instanceof G.TextBox"))
-            num = "app.pages.TextBox.children.find(c => c instanceof G.TextBoxNumeric)"
+            num = "app.pages.TextBox.getChildren().find(c => c instanceof G.TextBoxNumeric)"
             await click_c(num); await pg.keyboard.press("Control+a"); await pg.keyboard.type("12ab.5.7-"); await pg.wait_for_timeout(100)
             check("numeric box filters input", await ev(f"{num}.text") == "12.57", await ev(f"{num}.text"))
             # drag selection with the mouse
@@ -118,7 +118,7 @@ async def main():
 
             # --- multiline editing
             await ev("app.select('LabelMultiline')"); await pg.wait_for_timeout(200)
-            ml = "app.pages.LabelMultiline.children.find(c => c instanceof G.TextBoxMultiline)"
+            ml = "app.pages.LabelMultiline.getChildren().find(c => c instanceof G.TextBoxMultiline)"
             await click_c(ml); await pg.keyboard.press("Control+a"); await pg.keyboard.type("one"); await pg.keyboard.press("Enter"); await pg.keyboard.type("two"); await pg.wait_for_timeout(120)
             check("multiline return inserts newline", await ev(f"{ml}.text") == "one\ntwo", repr(await ev(f"{ml}.text")))
             await pg.keyboard.press("ArrowUp"); await pg.keyboard.type("X"); await pg.wait_for_timeout(100)
@@ -126,12 +126,12 @@ async def main():
 
             # --- sliders: drag knob, click track, keyboard
             await ev("app.select('Slider')"); await pg.wait_for_timeout(200)
-            sl = "app.pages.Slider.children[0]"
+            sl = "app.pages.Slider.getChildren()[0]"
             x, y = await center(f"{sl}._bar")
             await pg.mouse.move(x, y + OY); await pg.mouse.down(); await pg.mouse.move(x + 60, y + OY, steps=5); await pg.mouse.up(); await pg.wait_for_timeout(100)
             v = await ev(f"{sl}.value")
             check("dragging slider knob changes value", 60 < v < 80, str(v))
-            notch = "app.pages.Slider.children[1]"
+            notch = "app.pages.Slider.getChildren()[1]"
             p0 = await ev(f"(() => {{ const p = {notch}.localPosToCanvas(0,0); return [p.x, p.y]; }})()")
             await click(p0[0] + 100, p0[1] + 10)
             v = await ev(f"{notch}.value")
@@ -139,22 +139,22 @@ async def main():
 
             # --- check box, radio, numeric up/down
             await ev("app.select('Checkbox')"); await pg.wait_for_timeout(150)
-            await click_c("app.pages.Checkbox.children[0]")
-            check("check box checks", await ev("app.pages.Checkbox.children[0].checked") is True)
-            await click_c("app.pages.Checkbox.children[1].label")
-            check("clicking label toggles labelled check box", await ev("app.pages.Checkbox.children[1].checked") is True)
+            await click_c("app.pages.Checkbox.getChildren()[0]")
+            check("check box checks", await ev("app.pages.Checkbox.getChildren()[0].checked") is True)
+            await click_c("app.pages.Checkbox.getChildren()[1].label")
+            check("clicking label toggles labelled check box", await ev("app.pages.Checkbox.getChildren()[1].checked") is True)
             await ev("app.select('RadioButton')"); await pg.wait_for_timeout(150)
-            rc = "app.pages.RadioButton.children[0]"
+            rc = "app.pages.RadioButton.getChildren()[0]"
             await click_c(f"{rc}.children[1].radioButton"); await click_c(f"{rc}.children[2].radioButton")
             check("radio buttons are exclusive", await ev(f"{rc}.children.map(c => c.checked)") == [False, False, True, False], str(await ev(f"{rc}.children.map(c => c.checked)")))
             await ev("app.select('Numeric')"); await pg.wait_for_timeout(150)
-            n = "app.pages.Numeric.children[0]"
+            n = "app.pages.Numeric.getChildren()[0]"
             await click_c(f"find({n}, c => c.up === true)"); await click_c(f"find({n}, c => c.up === true)"); await click_c(f"find({n}, c => c.up === false)")
             check("numeric up/down buttons step", await ev(f"{n}.value") == 51, str(await ev(f"{n}.value")))
 
             # --- combo box
             await ev("app.select('ComboBox')"); await pg.wait_for_timeout(150)
-            cb = "app.pages.ComboBox.children[0]"
+            cb = "app.pages.ComboBox.getChildren()[0]"
             await click_c(cb)
             check("combo opens its list", await ev(f"{cb}.isMenuOpen"))
             await click_c(f"{cb}.items[3]")
@@ -166,7 +166,7 @@ async def main():
 
             # --- menu strip, submenus, context menu
             await ev("app.select('MenuStrip')"); await pg.wait_for_timeout(150)
-            strip = "app.pages.MenuStrip.children.find(c => c instanceof G.MenuStrip)"
+            strip = "app.pages.MenuStrip.getChildren().find(c => c instanceof G.MenuStrip)"
             await click_c(f"{strip}.items[0]")
             check("menu title opens menu", await ev(f"{strip}.items[0].isMenuOpen"))
             x, y = await center(f"{strip}.items[2]"); await pg.mouse.move(x, y + OY); await pg.wait_for_timeout(120)
@@ -187,7 +187,7 @@ async def main():
 
             # --- list box (virtualised): click, shift-click range, keyboard, wheel, thumb drag
             await ev("app.select('ListBox')"); await pg.wait_for_timeout(200)
-            lb = "app.pages.ListBox.children[0]"
+            lb = "app.pages.ListBox.getChildren()[0]"
             await click_c(f"{lb}.controlForRow({lb}.rows[2])")
             check("clicking a row selects it", await ev(f"{lb}.selectedRows.map(r => r.getText(0))") == ["Yellow"])
             await pg.keyboard.down("Shift"); await click_c(f"{lb}.controlForRow({lb}.rows[4])"); await pg.keyboard.up("Shift")
@@ -206,7 +206,7 @@ async def main():
 
             # --- window: open, drag, resize, z-order, close, modal
             await ev("app.select('Window')"); await pg.wait_for_timeout(150)
-            await click_c("app.pages.Window.children[0]"); await click_c("app.pages.Window.children[0]")
+            await click_c("app.pages.Window.getChildren()[0]"); await click_c("app.pages.Window.getChildren()[0]")
             wins = "canvas.children.filter(c => c instanceof G.WindowControl && /^Window \\d/.test(c.title))"
             check("two windows opened", await ev(f"{wins}.length") == 2)
             w0 = f"{wins}.find(w => w.title === 'Window 1')"
@@ -220,9 +220,9 @@ async def main():
             check("dragging corner resizes window", size == [pos[2] + 50, pos[3] + 30], str(size))
             await click_c(f"find({w0}, c => c.name === 'closeButton')"); await pg.wait_for_timeout(150)
             check("close button destroys delete-on-close window", await ev(f"{wins}.length") == 1)
-            await click_c("app.pages.Window.children[1]"); await pg.wait_for_timeout(120)
+            await click_c("app.pages.Window.getChildren()[1]"); await pg.wait_for_timeout(120)
             await ev("log.splice(0)")
-            x, y = await center("app.pages.Window.children[0]"); await click(x, y)
+            x, y = await center("app.pages.Window.getChildren()[0]"); await click(x, y)
             check("modal window blocks clicks behind it", await ev(f"{wins}.length") == 1 and await ev("canvas.children.some(c => c instanceof G.Modal)"), str(await ev(f"{wins}.length")))
             await click_c("find(canvas.children.find(c => c instanceof G.Modal), c => c.name === 'closeButton')"); await pg.wait_for_timeout(150)
             check("closing modal window removes the blocker", not await ev("canvas.children.some(c => c instanceof G.Modal)"))
@@ -230,7 +230,7 @@ async def main():
 
             # --- tree
             await ev("app.select('TreeControl')"); await pg.wait_for_timeout(200)
-            tree = "app.pages.TreeControl.children[0]"
+            tree = "app.pages.TreeControl.getChildren()[0]"
             await click_c(f"{tree}.childNodes[0].button")
             check("clicking a tree node selects it", await ev(f"{tree}.childNodes[0].selected"))
             await click_c(f"{tree}.childNodes[2].button")
@@ -240,7 +240,7 @@ async def main():
 
             # --- tabs: switch, drag to reorder
             await ev("app.select('TabControl')"); await pg.wait_for_timeout(200)
-            tabs = "app.pages.TabControl.children.find(c => c instanceof G.TabControl)"
+            tabs = "app.pages.TabControl.getChildren().find(c => c instanceof G.TabControl)"
             await click_c(f"{tabs}.getTab(1)")
             check("clicking a tab shows its page", await ev(f"[{tabs}.currentButton.text, {tabs}.getTab(1).page.visible, {tabs}.getTab(0).page.visible]") == ["Controls", True, False])
             a = await center(f"{tabs}.getTab(0)"); c = await center(f"{tabs}.getTab(2)")
@@ -255,7 +255,7 @@ async def main():
             check("drop marker is removed after the drop", not await ev(f"!!{tabs}.tabStrip._dropMarker") and not await ev(f"{tabs}.getTab(0).hidden"))
 
             # --- docking: drag a docked tab to the right edge to split it off into a new dock
-            dock = "app.pages.TabControl.children.find(c => c instanceof G.DockBase)"
+            dock = "app.pages.TabControl.getChildren().find(c => c instanceof G.DockBase)"
             a = await center(f"{dock}.leftDock.tabControl.getTab(1)")
             d = await ev(f"(() => {{ const p = {dock}.localPosToCanvas(0,0); return [p.x, p.y, {dock}.width, {dock}.height]; }})()")
             await pg.mouse.move(a[0], a[1] + OY); await pg.mouse.down(); await pg.mouse.move(a[0] + 10, a[1] + OY - 10, steps=3)
@@ -274,7 +274,7 @@ async def main():
 
             # --- properties: edit text, checkbox, splitter drag
             await ev("app.select('Properties')"); await pg.wait_for_timeout(200)
-            props = "app.pages.Properties.children[0]"
+            props = "app.pages.Properties.getChildren()[0]"
             await ev("log.splice(0)")
             await click_c(f"{props}.rows[0].property.textBox"); await pg.keyboard.type("Ada"); await pg.wait_for_timeout(100); log = await ev("log.splice(0)")
             check("editing a property fires onChange", log[-1:] == ["Property 'First Name' changed to 'Ada'"], str(log))
@@ -285,7 +285,7 @@ async def main():
 
             # --- colour pickers
             await ev("app.select('ColorPicker')"); await pg.wait_for_timeout(250)
-            hsv = "app.pages.ColorPicker.children[1]"
+            hsv = "app.pages.ColorPicker.getChildren()[1]"
             p0 = await ev(f"(() => {{ const b = {hsv}._lerpBox, p = b.localPosToCanvas(0,0); return [p.x, p.y, b.width, b.height]; }})()")
             await click(p0[0] + p0[2] - 1, p0[1] + 1)
             col = await ev(f"(() => {{ const c = {hsv}.color; return [c.r, c.g, c.b]; }})()")
@@ -296,7 +296,7 @@ async def main():
 
             # --- page control animation
             await ev("app.select('PageControl')"); await pg.wait_for_timeout(200)
-            pc = "app.pages.PageControl.children[0]"
+            pc = "app.pages.PageControl.getChildren()[0]"
             await click_c(f"{pc}.nextButton"); await pg.wait_for_timeout(500)
             check("next page slides in and settles", await ev(f"[{pc}.pageNumber, {pc}.currentPage.x, {pc}.getPage(0).hidden, {pc}.label.text]") == [1, 0, True, "Page 2 of 4"], str(await ev(f"[{pc}.pageNumber, {pc}.currentPage.x, {pc}.getPage(0).hidden, {pc}.label.text]")))
 
@@ -347,7 +347,7 @@ async def main():
 
             # --- modal window: Tab stays inside, Escape closes it
             await ev("app.select('Window')"); await pg.wait_for_timeout(150)
-            await click_c("app.pages.Window.children[1]"); await pg.wait_for_timeout(120)
+            await click_c("app.pages.Window.getChildren()[1]"); await pg.wait_for_timeout(120)
             for _ in range(3): await pg.keyboard.press("Tab")
             await pg.wait_for_timeout(60)
             check("Tab stays inside the modal window", await ev("canvas.children.find(c => c instanceof G.Modal).contains(G.State.keyboardFocus)"))
@@ -356,7 +356,7 @@ async def main():
 
             # --- shift+wheel scrolls sideways
             await ev("app.select('ScrollControl')"); await pg.wait_for_timeout(150)
-            sc = "app.pages.ScrollControl.children[0]"
+            sc = "app.pages.ScrollControl.getChildren()[0]"
             x, y = await center(sc); await pg.mouse.move(x, y + OY)
             await pg.keyboard.down("Shift"); await pg.mouse.wheel(0, 120); await pg.keyboard.up("Shift"); await pg.wait_for_timeout(100)
             check("Shift+wheel scrolls horizontally", await ev(f"[{sc}.scrollX > 0, {sc}.scrollY === 0]") == [True, True], str(await ev(f"[{sc}.scrollX, {sc}.scrollY]")))
@@ -365,7 +365,7 @@ async def main():
 
             # --- data grid: sort by header, resize by edge, filter by typing
             await ev("app.select('Data Grid')"); await pg.wait_for_timeout(250)
-            grid = "app.pages['Data Grid'].children.find(c => c instanceof G.DataGrid)"
+            grid = "app.pages['Data Grid'].getChildren().find(c => c instanceof G.DataGrid)"
             await click_c(f"{grid}._header.children[3]"); await pg.wait_for_timeout(150)
             check("clicking a header sorts", await ev(f"[{grid}.sortColumn.title, {grid}.sortDirection, {grid}.view[0].size <= {grid}.view[1].size]") == ["Size", 1, True])
             await click_c(f"{grid}._header.children[3]"); await pg.wait_for_timeout(150)
@@ -373,23 +373,23 @@ async def main():
             e = await ev(f"(() => {{ const h = {grid}._header.children[2], p = h.localPosToCanvas(h.width - 2, h.height / 2); return [p.x, p.y, h.column.w]; }})()")
             await pg.mouse.move(e[0], e[1] + OY); await pg.mouse.down(); await pg.mouse.move(e[0] + 50, e[1] + OY, steps=5); await pg.mouse.up(); await pg.wait_for_timeout(120)
             check("dragging a header edge resizes the column", abs(await ev(f"{grid}.columns[2].w") - (e[2] + 50)) <= 1, str(await ev(f"{grid}.columns[2].w")))
-            await click_c("app.pages['Data Grid'].children[0].children[0]"); await pg.keyboard.type("Shader"); await pg.wait_for_timeout(400)
+            await click_c("app.pages['Data Grid'].getChildren()[0].children[0]"); await pg.keyboard.type("Shader"); await pg.wait_for_timeout(400)
             check("typing in the search box filters the grid", await ev(f"[{grid}.rowCount, {grid}.view.every(r => r.kind === 'Shader')]") == [20000, True], str(await ev(f"{grid}.rowCount")))
 
             # --- tweak panel slider, toasts, dialogs, inspector
             await ev("app.select('Tweak Panel')"); await pg.wait_for_timeout(200)
-            sl2 = "app.pages['Tweak Panel'].children.find(c => c instanceof G.TweakPanel).controllers[0]._slider"
+            sl2 = "app.pages['Tweak Panel'].getChildren().find(c => c instanceof G.TweakPanel).controllers[0]._slider"
             p0 = await ev(f"(() => {{ const s = {sl2}, p = s.localPosToCanvas(0, s.height / 2); return [p.x, p.y, s.width]; }})()")
             await click(p0[0] + p0[2] * 0.75, p0[1])
-            check("clicking a tweak slider sets the value", abs(await ev("app.pages['Tweak Panel'].children.find(c => c instanceof G.TweakPanel).controllers[0].getValue()") - 3) < 0.1)
+            check("clicking a tweak slider sets the value", abs(await ev("app.pages['Tweak Panel'].getChildren().find(c => c instanceof G.TweakPanel).controllers[0].getValue()") - 3) < 0.1)
             await ev("app.select('Dialogs & Toasts')"); await pg.wait_for_timeout(150)
-            await click_c("app.pages['Dialogs & Toasts'].children[4]"); await pg.wait_for_timeout(300)
+            await click_c("app.pages['Dialogs & Toasts'].getChildren()[4]"); await pg.wait_for_timeout(300)
             check("a toast appears", await ev("canvas.children.some(c => c.corner && c.children.length > 0)"))
             await ev("log.splice(0)")
-            await click_c("app.pages['Dialogs & Toasts'].children[2]"); await pg.wait_for_timeout(150)
+            await click_c("app.pages['Dialogs & Toasts'].getChildren()[2]"); await pg.wait_for_timeout(150)
             await pg.keyboard.type("Lights"); await pg.keyboard.press("Enter"); await pg.wait_for_timeout(150)
             check("prompt dialog returns the typed text", (await ev("log.splice(0)")) == ['prompt → "Lights"'])
-            await click_c("app.pages['Dialogs & Toasts'].children[1]"); await pg.wait_for_timeout(150); await pg.keyboard.press("Escape"); await pg.wait_for_timeout(150)
+            await click_c("app.pages['Dialogs & Toasts'].getChildren()[1]"); await pg.wait_for_timeout(150); await pg.keyboard.press("Escape"); await pg.wait_for_timeout(150)
             check("Escape cancels a confirm dialog", (await ev("log.splice(0)")) == ["confirm → false"])
             await pg.keyboard.press("Control+Shift+KeyI"); await pg.wait_for_timeout(150)
             check("Ctrl+Shift+I shows the inspector", await ev("app.inspector.window.visible"))
@@ -423,7 +423,7 @@ async def main():
 
             # --- a second, independent top-level canvas
             await ev("app.select('Window')"); await pg.wait_for_timeout(150)
-            await click_c("app.pages.Window.children[2]")
+            await click_c("app.pages.Window.getChildren()[2]")
             await pg.wait_for_function("[...document.querySelectorAll('canvas')].some(c => c.id !== 'gui' && c.width === 320)", timeout=15000)
             wc = await ev("(() => { const els = [...document.querySelectorAll('canvas')].filter(c => c.id !== 'gui'); return [els.length, els[0]?.style.position, els[0]?.width]; })()")
             check("WindowCanvas opens its own canvas element", wc == [1, "fixed", 320], str(wc))
@@ -438,9 +438,9 @@ async def main():
             await ev("app.select('Slider')")
             await pg.select_option("#skin", "simple"); await pg.select_option("#scale", "1.5"); await pg.wait_for_timeout(400)
             check("scale change resizes the logical canvas", await ev("[canvas.width, canvas.scale]") == [683, 1.5], str(await ev("[canvas.width, canvas.scale]")))
-            x, y = await center("app.pages.Slider.children[0]._bar")
+            x, y = await center("app.pages.Slider.getChildren()[0]._bar")
             await pg.mouse.move(x * 1.5, y * 1.5 + OY); await pg.mouse.down(); await pg.mouse.move(x * 1.5 + 30, y * 1.5 + OY, steps=4); await pg.mouse.up(); await pg.wait_for_timeout(100)
-            check("input is mapped through the GUI scale", await ev("app.pages.Slider.children[0]._bar.isHovered"))
+            check("input is mapped through the GUI scale", await ev("app.pages.Slider.getChildren()[0]._bar.isHovered"))
             url = await ev("snap()"); open(os.path.join(SHOTS, "simple-skin-1.5x.png"), "wb").write(base64.b64decode(url.split(",", 1)[1]))
             await pg.select_option("#skin", "textured"); await pg.select_option("#scale", "1"); await pg.wait_for_timeout(300)
             await ev("app.select('TabControl')"); await pg.wait_for_timeout(300)
@@ -448,7 +448,7 @@ async def main():
             url = await ev("snap()"); open(os.path.join(SHOTS, "textured-skin.png"), "wb").write(base64.b64decode(url.split(",", 1)[1]))
             # --- two buttons held together: the second arrives as pointermove, and neither release may be lost
             await ev("app.select('Slider')"); await pg.wait_for_timeout(200)
-            x, y = await center("app.pages.Slider.children[0]._bar")
+            x, y = await center("app.pages.Slider.getChildren()[0]._bar")
             await pg.mouse.move(x, y + OY); await pg.mouse.down(button="left"); await pg.mouse.down(button="right"); await pg.wait_for_timeout(60)
             check("a second button pressed during a drag is seen", await ev("G.Input.isLeftMouseDown && G.Input.isRightMouseDown"))
             await pg.mouse.up(button="left"); await pg.wait_for_timeout(60)

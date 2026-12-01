@@ -61,6 +61,14 @@ export declare class Base extends Listener {
     cursor: number;
     /** Counted by childrenSize() / sizeToChildren(). */
     includeInSize: boolean;
+    /** Take the space left over in the row. */
+    flowStretch: boolean;
+    /** Width needed before stretching; unset, that is 0 when stretching and the control's width otherwise. @type {number|undefined} */
+    flowBasis: number | undefined;
+    /** Never start a new row between this control and the next. */
+    flowKeepWithNext: boolean;
+    /** A row to itself, as wide as the flow. */
+    flowFullRow: boolean;
     /** Free-form storage for application data. */
     userData: Map<any, any>;
     onHoverEnter: Event;

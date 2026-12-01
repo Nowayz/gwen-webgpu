@@ -103,7 +103,7 @@ export class Calendar extends Base {
 		this._weekdays = Array.from({ length: 7 }, () => {
 			const l = new Label(this);
 			l.alignment = Pos.Center;
-			l.makeColorBright();
+			l.makeColorDim();
 			return l;
 		});
 		this._cells = Array.from({ length: 42 }, () => new DayCell(this));

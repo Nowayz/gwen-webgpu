@@ -132,20 +132,32 @@ export class Plot extends Base {
 			}
 			r.drawPolyline(pts, 1.5, color);
 		}
-		// Axis labels and legend.
-		r.setDrawColor(g.text);
-		r.renderText(font, PAD + 2, 2, formatNumber(hi) + this.unit);
-		r.renderText(font, PAD + 2, h - lineH - 3, formatNumber(lo) + this.unit);
+		// Axis labels and legend. Each sits on a plate of the background colour, so that a curve
+		// passing behind it does not run through the letters.
+		const plate = g.background.withAlpha(Math.round(g.background.a * 0.8));
+		const label = (x, y, text, color, tw = r.measureText(font, text).x) => {
+			r.setDrawColor(plate);
+			r.drawFilledRect(x - 2, y, tw + 4, lineH);
+			r.setDrawColor(color);
+			r.renderText(font, x, y, text);
+			return tw;
+		};
+		const top = formatNumber(hi) + this.unit;
+		const topWidth = label(PAD + 2, 2, top, g.text);
+		// The lower label goes where there is room for two lines of text.
+		if (h >= lineH * 2 + 6) label(PAD + 2, h - lineH - 2, formatNumber(lo) + this.unit, g.text);
 		if (this.showLegend) {
+			// From the right, for as many series as fit beside the axis label.
 			let x = w - PAD - 2;
+			const limit = PAD + 2 + topWidth + 10;
 			n = 0;
 			for (const s of [...this._series.values()]) {
 				const color = s.color ?? g.series[n++ % g.series.length];
 				const text = `${s.name} ${s.count ? formatNumber(this.last(s.name)) : '–'}${this.unit}`;
 				const tw = r.measureText(font, text).x;
+				if (x - tw < limit) break;
 				x -= tw;
-				r.setDrawColor(color);
-				r.renderText(font, x, 2, text);
+				label(x, 2, text, color, tw);
 				x -= 10;
 			}
 		}

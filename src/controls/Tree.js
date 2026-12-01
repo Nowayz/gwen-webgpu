@@ -109,9 +109,9 @@ export class TreeNode extends Base {
 		if (this.sizeToChildren(false, true)) this.invalidateParent();
 	}
 
-	get text() { return this._title.text; }
-	set text(t) { this._title.text = t; }
-	setImage(source) { this._title.setImage(source); }
+	get text() { return this._title?.text ?? ''; }
+	set text(t) { if (this._title) this._title.text = t; }
+	setImage(source) { this._title?.setImage(source); }
 	/** The button showing the node's caption. */
 	get button() { return this._title; }
 

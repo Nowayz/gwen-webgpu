@@ -7,6 +7,7 @@ import { Button } from './Button.js';
 import { ComboBox } from './ComboBox.js';
 import { Label } from './Label.js';
 import { SpinBox } from './Inputs.js';
+import { LayoutFlow } from './Misc.js';
 
 const CHANNELS = { rgba: 'RGBA', rgb: 'RGB', r: 'R', g: 'G', b: 'B', a: 'A', luminance: 'Luma' };
 
@@ -88,6 +89,12 @@ class TextureArea extends Base {
 
 	onCaptureLost() { this._drag = null; }
 
+	// A fitted image changes size with the area, and the status line says how large it is.
+	onBoundsChanged(ox, oy, ow, oh) {
+		super.onBoundsChanged(ox, oy, ow, oh);
+		if (this._w !== ow || this._h !== oh) this._view?._zoomChanged();
+	}
+
 	onMouseDoubleClickLeft() {
 		const v = this._view;
 		if (v.zoom === null) v.setZoom(1); else v.fit();
@@ -120,6 +127,9 @@ class TextureArea extends Base {
  *
  * The texture must come from the renderer's GPUDevice and have
  * TEXTURE_BINDING usage. GWEN Textures (images) work too.
+ *
+ * The tool bars wrap onto further rows in a narrow view, so every control stays
+ * in reach at any size.
  */
 export class TextureView extends Base {
 	constructor(parent, name) {
@@ -135,21 +145,25 @@ export class TextureView extends Base {
 		this.panY = 0;
 		this.onOptionsChanged = new Event();
 		this._hover = null;
+		this._captions = [];
+		this._buttons = [];
 
-		this._toolbar = new Base(this);
+		this._toolbar = new LayoutFlow(this);
 		this._toolbar.dock = Pos.Top;
-		this._toolbar.height = 24;
 		this._toolbar.padding = [0, 0, 0, 3];
-		this._bottom = new Base(this);
+		this._bottom = new LayoutFlow(this);
 		this._bottom.dock = Pos.Bottom;
-		this._bottom.height = 24;
 		this._bottom.padding = [0, 3, 0, 0];
+		// Buttons end at the right, on the status line's row or on one of their own.
+		this._bottom.align = Pos.Right;
 		this._area = new TextureArea(this);
 		this._area.dock = Pos.Fill;
-		this._status = new Label(this._bottom);
-		this._status.dock = Pos.Fill;
-		this._status.alignment = Pos.Left | Pos.CenterV;
-		this._status.makeColorBright();
+		const status = (this._status = new Label(this._bottom));
+		status.alignment = Pos.Left | Pos.CenterV;
+		status.makeColorDim();
+		status.ellipsis = true;
+		status.flowStretch = true;
+		status.height = 21;
 		this.#buildToolbar();
 		this.setSize(320, 260);
 	}
@@ -211,11 +225,21 @@ export class TextureView extends Base {
 		}
 	}
 
+	layout(skin) {
+		super.layout(skin);
+		// The status line asks for the room of its longest text, so that the bar does not
+		// change its rows as the pointer moves over the image and the texel read-out comes and goes.
+		const t = this._texture, font = this._status.font;
+		const longest = t ? this.#statusText(t, [Math.max(t.width, 1000) - 1, Math.max(t.height, 1000) - 1], 1600) : '';
+		this._status.flowBasis = longest ? skin.renderer.measureText(font, longest).x + 2 : 0;
+		for (const caption of this._captions) caption.setSize(caption.textWidth, 21);
+		for (const button of this._buttons) button.width = button.textWidth + 16;
+	}
+
 	#buildToolbar() {
 		const bar = this._toolbar;
 		const add = (control, width) => {
-			control.dock = Pos.Left;
-			control.margin = [0, 0, 4, 0];
+			control.height = 21;
 			if (width) control.width = width;
 			return control;
 		};
@@ -228,7 +252,10 @@ export class TextureView extends Base {
 			l.text = label;
 			l.sizeToContents();
 			l.alignment = Pos.Left | Pos.CenterV;
-			l.makeColorBright();
+			l.makeColorDim();
+			// A caption stays on the row of its field.
+			l.flowKeepWithNext = true;
+			this._captions.push(l);
 			const s = add(new SpinBox(bar), width);
 			Object.assign(s, props);
 			s.onChange.add((_s, { value }) => apply(value));
@@ -238,33 +265,37 @@ export class TextureView extends Base {
 		this._mip = spin('Mip', 34, { step: 1, min: 0, max: 0 }, v => this.setOptions({ mip: v }));
 		this._layer = spin('Layer', 34, { step: 1, min: 0, max: 0 }, v => this.setOptions({ layer: v }));
 		this._min = spin('Range', 46, { step: 0.01 }, v => this.setOptions({ rangeMin: v }));
+		this._min.flowKeepWithNext = true;
 		this._max = add(new SpinBox(bar), 46);
 		this._max.step = 0.01;
 		this._max.setValue(1, false);
 		this._max.onChange.add((_s, { value }) => this.setOptions({ rangeMax: value }));
 
 		const tools = this._bottom;
-		const toggle = (text, key) => {
+		const button = text => {
 			const b = new Button(tools);
 			b.text = text;
+			b.height = 21;
+			this._buttons.push(b);
+			return b;
+		};
+		const toggle = (text, key) => {
+			const b = button(text);
 			b.isToggle = true;
-			b.dock = Pos.Right;
-			b.margin = [4, 0, 0, 0];
-			b.sizeToContents();
-			b.width += 10;
 			b.onToggle.add(() => this.setOptions({ [key]: b.toggleState }));
 			return b;
 		};
-		const fitButton = new Button(tools);
-		fitButton.text = 'Fit';
-		fitButton.dock = Pos.Right;
-		fitButton.margin = [4, 0, 0, 0];
-		fitButton.width = 34;
-		fitButton.onPress.add(() => this.fit());
-		this._flip = toggle('Flip Y', 'flipY');
-		this._checker = toggle('Checker', 'checker');
 		this._srgb = toggle('sRGB', 'srgb');
+		this._checker = toggle('Checker', 'checker');
+		this._flip = toggle('Flip Y', 'flipY');
+		button('Fit').onPress.add(() => this.fit());
 		this.#syncToolbar();
+	}
+
+	// Captions and buttons are as wide as their text, in whatever font and scale is in use.
+	onScaleChanged() {
+		super.onScaleChanged();
+		this.invalidate();
 	}
 
 	#syncToolbar() {
@@ -280,15 +311,21 @@ export class TextureView extends Base {
 		if (this._flip) this._flip.toggleState = !!o.flipY;
 	}
 
-	#updateStatus() {
-		const t = this._texture;
-		if (!t) return this._status.setText('');
+	/** The status line for texture `t`, with `hover` as the texel under the pointer and `percent` as the zoom. */
+	#statusText(t, hover, percent) {
 		const mip = this.options.mip ?? 0, [w, h] = mipSize(t, mip);
 		const parts = [t.format ?? 'image', `${t.width}×${t.height}${t.depthOrArrayLayers > 1 ? `×${t.depthOrArrayLayers}` : ''}`];
 		if (mip) parts.push(`mip ${mip}: ${w}×${h}`);
-		const [, , iw] = this._area.imageRect;
-		if (iw) parts.push(`${Math.round((iw / w) * 100)}%`);
-		if (this._hover) parts.push(`texel ${this._hover[0]}, ${this._hover[1]}`);
-		this._status.setText(`  ${parts.join('  ·  ')}`);
+		if (percent) parts.push(`${percent}%`);
+		if (hover) parts.push(`texel ${hover[0]}, ${hover[1]}`);
+		return parts.join('  ·  ');
+	}
+
+	#updateStatus() {
+		const t = this._texture;
+		if (!t) return this._status.setText('');
+		const [w] = mipSize(t, this.options.mip ?? 0), [, , iw] = this._area.imageRect;
+		this._status.setText(this.#statusText(t, this._hover, iw ? Math.round((iw / w) * 100) : 0));
+		this.invalidate();
 	}
 }

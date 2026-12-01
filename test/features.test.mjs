@@ -1148,3 +1148,454 @@ test('typed arithmetic follows the usual precedence of signs and powers', () => 
 	assert.equal(e('2*-3'), -6);
 	assert.equal(e('1 - -1'), 2);
 });
+
+// ---------------------------------------------------------------------------------------------
+// Nothing cut off: layout that wraps, shortens or scrolls instead of running out of its control.
+
+/** Every visible descendant of `root` lies inside `root` (scrolled content aside). */
+const outside = root => {
+	const out = [];
+	const visit = (c, x, y) => {
+		for (const child of c.children) {
+			if (child.hidden) continue;
+			const cx = x + child.x, cy = y + child.y;
+			if (child.width > 0 && child.height > 0 && !(child instanceof G.Text) &&
+				(cx < -1 || cy < -1 || cx + child.width > root.width + 1 || cy + child.height > root.height + 1)) out.push(child);
+			if (!(c instanceof G.ScrollControl && child === c.innerPanel)) visit(child, cx, cy);
+		}
+	};
+	visit(root, 0, 0);
+	return out;
+};
+
+test('a flow layout wraps what does not fit onto the next row', () => {
+	const flow = new G.LayoutFlow(canvas);
+	flow.setBounds(0, 0, 200, 10);
+	const items = [60, 60, 60, 60, 60].map(w => { const c = new G.Base(flow); c.setSize(w, 20); return c; });
+	settle();
+	assert.equal(flow.rowCount, 2, '3 × 60 + 2 gaps fit in 200; the other two wrap');
+	assert.deepEqual(items.map(c => [c.x, c.y]), [[0, 0], [64, 0], [128, 0], [0, 24], [64, 24]]);
+	assert.equal(flow.height, 44, 'as tall as its rows');
+	flow.width = 400;
+	settle();
+	assert.equal(flow.rowCount, 1);
+	assert.equal(flow.height, 20);
+	flow.width = 50;
+	settle();
+	assert.equal(flow.rowCount, 5, 'one per row when nothing shares a row');
+	assert.equal(items[0].width, 60, 'a child with a width of its own keeps it');
+});
+
+test('a flow layout stretches, keeps pairs together and aligns rows', () => {
+	const flow = new G.LayoutFlow(canvas);
+	flow.setBounds(0, 0, 300, 10);
+	const make = (w, props = {}) => { const c = Object.assign(new G.Base(flow), props); c.setSize(w, 20); return c; };
+	const status = make(10, { flowStretch: true, flowBasis: 100 });
+	const a = make(50), b = make(50);
+	settle();
+	assert.equal(flow.rowCount, 1);
+	assert.equal(status.width, 300 - 50 - 50 - 8, 'the stretching child takes what is left');
+	assert.equal(b.right, 300);
+
+	flow.width = 180;
+	settle();
+	assert.equal(flow.rowCount, 2, 'basis 100 + 50 + 50 does not fit in 180');
+	assert.equal(status.width, 180 - 50 - 4);
+	assert.deepEqual([b.x, b.y], [0, 24]);
+
+	// A caption and its field are never separated.
+	a.flowKeepWithNext = true;
+	flow.invalidate();
+	settle();
+	assert.deepEqual([a.y, b.y], [24, 24], 'both moved to the second row together');
+	assert.equal(status.width, 180, 'and the first row is left to the stretching child');
+
+	// Rows without a stretching child can end at the right.
+	a.flowKeepWithNext = false;
+	flow.align = Pos.Right;
+	flow.width = 140;
+	flow.invalidate();
+	settle();
+	assert.equal(flow.rowCount, 2);
+	assert.equal(b.right, 140, 'right-aligned');
+	assert.equal(status.width, 140, 'capped to the row when alone and too wide');
+
+	// A full row for one child, whatever its width was.
+	a.flowFullRow = true;
+	flow.invalidate();
+	settle();
+	assert.deepEqual([a.x, a.width], [0, 140]);
+	assert.equal(flow.rowCount, 3);
+});
+
+test('a flow layout skips hidden and docked children, and centres short ones in their row', () => {
+	const flow = new G.LayoutFlow(canvas);
+	flow.setBounds(0, 0, 300, 10);
+	flow.padding = [5, 5, 5, 5];
+	const tall = new G.Base(flow); tall.setSize(40, 30);
+	const short = new G.Base(flow); short.setSize(40, 10);
+	const gone = new G.Base(flow); gone.setSize(400, 99); gone.hidden = true;
+	settle();
+	assert.deepEqual([tall.x, tall.y, short.x, short.y], [5, 5, 49, 15]);
+	assert.equal(flow.height, 40, 'row of 30 and padding of 5 above and below');
+	flow.rowAlign = Pos.Top;
+	flow.invalidate();
+	settle();
+	assert.equal(short.y, 5);
+	flow.rowAlign = Pos.Bottom;
+	flow.invalidate();
+	settle();
+	assert.equal(short.y, 25);
+});
+
+test('a label can end in an ellipsis instead of being cut off', () => {
+	const label = new G.Label(canvas);
+	label.text = 'A fairly long caption for a narrow place';
+	label.sizeToContents();
+	const full = label.width;
+	settle();
+	assert.equal(label.truncated, false, 'off unless asked for');
+	label.ellipsis = true;
+	settle();
+	assert.equal(label.truncated, false, 'and nothing to shorten while the text fits');
+	label.width = Math.round(full / 2);
+	settle();
+	assert.equal(label.truncated, true);
+
+	// What is drawn fits the label and ends in the ellipsis.
+	const drawn = [];
+	const r = canvas.skin.renderer, renderText = r.renderText;
+	r.renderText = (font, x, y, text) => { drawn.push(text); };
+	label.redraw();
+	canvas.renderCanvas();
+	r.renderText = renderText;
+	const shown = drawn.find(t => t.endsWith('…'));
+	assert.ok(shown, `drew ${JSON.stringify(drawn)}`);
+	assert.ok(shown.length < label.text.length);
+	assert.ok(r.measureText(label.font ?? canvas.skin.defaultFont, shown).x <= label.width);
+	assert.equal(label.text, 'A fairly long caption for a narrow place', 'the text itself is untouched');
+
+	// Centred text that is shortened starts at the left edge, so its beginning shows.
+	label.alignment = Pos.Center;
+	settle();
+	assert.equal(label._text.x, 0);
+	label.width = full + 20;
+	settle();
+	assert.equal(label.truncated, false);
+	assert.equal(label._text.x, 10, 'and is centred again once it fits');
+});
+
+test('a status bar longer than its window ends in an ellipsis', () => {
+	const bar = new G.StatusBar(canvas);
+	bar.text = 'A status line that goes on for rather longer than the bar it is shown in';
+	settle();
+	assert.equal(bar.truncated, false);
+	canvas.setSize(120, 100);
+	settle();
+	assert.equal(bar.truncated, true);
+
+	// A control embedded at the right end takes room from the text, not the other way round.
+	canvas.setSize(1000, 100);
+	bar.text = 'Rebuilding the probe volume';
+	const button = new G.Button(canvas);
+	button.width = 80;
+	bar.addControl(button, true);
+	settle();
+	assert.equal(bar.truncated, false);
+	const full = bar.textWidth;
+	canvas.setSize(full + 60, 100);
+	settle();
+	assert.equal(bar.truncated, true, 'the text would fit the bar, but not beside the button');
+	assert.ok(button.x > bar._text.x && button.right <= bar.width, 'and the button is whole');
+});
+
+test('scrolled content can be given the width of the view, and wrap in it', () => {
+	const scroll = new G.ScrollControl(canvas);
+	scroll.setBounds(0, 0, 300, 100);
+	scroll.setScroll(false, true);
+	scroll.fitWidth = true;
+	scroll.innerPanel.margin = 0;
+	const flow = new G.LayoutFlow(scroll);
+	for (let i = 0; i < 12; i++) new G.Base(flow).setSize(90, 30);
+	settle();
+	assert.ok(!scroll._vbar.hidden, '12 blocks of 90 × 30 need more than 100 of height');
+	assert.equal(flow.width, 300 - scroll._vbar.width, 'the content is as wide as the view beside the bar');
+	assert.equal(flow.rowCount, 4, 'three to a row');
+	assert.deepEqual(outside(flow), []);
+	scroll.width = 150;
+	settle();
+	assert.equal(flow.width, 150 - scroll._vbar.width);
+	assert.equal(flow.rowCount, 12);
+	scroll.setSize(800, 300);
+	settle();
+	assert.ok(scroll._vbar.hidden, 'two rows fit');
+	assert.equal(flow.width, 800);
+});
+
+test('scrolled content that is docked does not hold the scroll area at its largest size', () => {
+	const scroll = new G.ScrollControl(canvas);
+	scroll.innerPanel.margin = 0;
+	scroll.setBounds(0, 0, 400, 300);
+	const head = new G.Base(scroll).set({ dock: Pos.Top });
+	head.height = 20;
+	const fill = new G.Base(scroll).set({ dock: Pos.Fill });
+	const box = new G.Base(scroll);
+	box.setBounds(10, 30, 50, 50);
+	settle();
+	scroll.setSize(200, 150);
+	settle();
+	assert.ok(scroll._hbar.hidden && scroll._vbar.hidden, 'the placed child still fits: no bars');
+	assert.deepEqual([head.width, fill.width, fill.height], [200, 200, 130], 'docked children follow the view');
+	box.width = 500;
+	settle();
+	assert.ok(!scroll._hbar.hidden);
+	assert.equal(head.width, 510, 'docked children span the scrolled width');
+	box.width = 50;
+	settle();
+	assert.ok(scroll._hbar.hidden, 'and come back when the wide child does');
+	assert.equal(head.width, 200);
+});
+
+test('a slider with a margin reaches both ends', () => {
+	const s = new G.HorizontalSlider(canvas);
+	s.setBounds(20, 20, 200, 20);
+	s.margin = [12, 0, 12, 0];
+	settle();
+	s.value = 1;
+	settle();
+	assert.equal(s._bar.right, 200);
+	canvas.inputMouseMoved(120, 30, 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseMoved(-300, 30, 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(s.value, 0, 'dragged past the left end');
+	assert.equal(s._bar.x, 0);
+	canvas.inputMouseMoved(120, 30, 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseMoved(900, 30, 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(s.value, 1, 'and past the right end');
+});
+
+test('the bars of a cross splitter span it whatever margin it has', () => {
+	const splitter = new G.CrossSplitter(canvas);
+	splitter.dock = Pos.Fill;
+	splitter.margin = [0, 0, 0, 25];
+	settle();
+	const h = splitter._hSplitter, v = splitter._vSplitter;
+	assert.deepEqual([h.y, h.height], [0, splitter.height]);
+	assert.deepEqual([v.x, v.width], [0, splitter.width]);
+});
+
+test('what layout() places against the inner bounds follows a resize at once', () => {
+	const combo = new G.ComboBox(canvas);
+	combo.setBounds(10, 10, 100, 20);
+	settle();
+	assert.equal(combo._arrow.right, 96);
+	// One pass, as when the size is settled by the last pass of a frame.
+	combo.width = 240;
+	canvas.doThink();
+	assert.equal(combo._arrow.right, 236, 'the arrow is at the new right edge, not where the old width put it');
+
+	// The same with docked children taking room: the inner bounds are what docking will leave.
+	const host = new G.Base(canvas);
+	host.setBounds(0, 100, 200, 100);
+	const side = new G.Base(host).set({ dock: Pos.Left });
+	side.width = 40;
+	const seen = [];
+	host.layout = function () { seen.push([this.innerBounds.x, this.innerBounds.w]); };
+	settle();
+	host.width = 300;
+	canvas.doThink();
+	assert.deepEqual(seen.at(-1), [40, 260]);
+});
+
+test('the texture viewer wraps its tool bars in a narrow view', () => {
+	const texture = { width: 512, height: 512, format: 'rgba16float', mipLevelCount: 10, depthOrArrayLayers: 1, createView() { return {}; } };
+	const view = new G.TextureView(canvas);
+	view.texture = texture;
+	view.setBounds(10, 10, 900, 400);
+	settle();
+	assert.equal(view._toolbar.rowCount, 1, 'one row while there is room');
+	assert.equal(view._bottom.rowCount, 1);
+	assert.deepEqual(outside(view), []);
+	const tall = view._area.height;
+
+	for (const width of [320, 240, 180, 130]) {
+		view.width = width;
+		settle();
+		assert.deepEqual(outside(view).map(c => c.constructor.name), [], `everything inside at ${width}`);
+		for (const bar of [view._toolbar, view._bottom]) {
+			for (const c of bar.children) assert.ok(c.hidden || (c.x >= 0 && c.right <= bar.width + 1), `${c.constructor.name} inside its bar at ${width}`);
+		}
+	}
+	assert.ok(view._toolbar.rowCount > 1 && view._bottom.rowCount > 1);
+	assert.ok(view._area.height < tall, 'the image gives up the height the extra rows take');
+	// A caption stays on the row of the field it names.
+	const captions = view._captions;
+	for (const caption of captions) {
+		const field = view._toolbar.children[view._toolbar.children.indexOf(caption) + 1];
+		assert.equal(caption.y + caption.height / 2, field.y + field.height / 2, `${caption.text} beside its field`);
+	}
+
+	view.width = 900;
+	settle();
+	assert.equal(view._toolbar.rowCount, 1, 'and back to one row');
+	assert.equal(view._area.height, tall);
+});
+
+test('the texture viewer reports the zoom it shows after a resize', () => {
+	const texture = { width: 512, height: 512, format: 'rgba8unorm', mipLevelCount: 1, depthOrArrayLayers: 1, createView() { return {}; } };
+	const view = new G.TextureView(canvas);
+	view.texture = texture;
+	view.setBounds(0, 0, 320, 320);
+	settle();
+	const percent = () => Number(/(\d+)%/.exec(view._status.text)[1]);
+	const shown = () => Math.round((view._area.imageRect[2] / 512) * 100);
+	assert.equal(percent(), shown());
+	const before = percent();
+	view.setSize(700, 700);
+	settle();
+	assert.ok(percent() > before, 'fitted to a larger view');
+	assert.equal(percent(), shown());
+	assert.equal(view._status.truncated, false);
+	view.setSize(120, 300);
+	settle();
+	assert.equal(percent(), shown());
+});
+
+test('the console wraps its filter bar in a narrow console', () => {
+	const log = new G.Console(canvas);
+	log.setBounds(0, 0, 600, 200);
+	log.error('one');
+	log.warn('two');
+	settle();
+	assert.equal(log._toolbar.rowCount, 1);
+	const buttons = log._toolbar.children.filter(c => c instanceof G.Button);
+	assert.deepEqual(buttons.map(b => b.text), ['Errors 1', 'Warnings 1', 'Info', 'Debug', 'Clear'], 'in reading order, which is also the Tab order');
+	assert.ok(log.searchBox.width > 110, 'the filter box takes the room that is left');
+	const listTop = log._list.y;
+	for (const width of [300, 200, 120]) {
+		log.width = width;
+		settle();
+		assert.deepEqual(outside(log).map(c => c.constructor.name), [], `everything inside at ${width}`);
+	}
+	assert.ok(log._toolbar.rowCount > 1);
+	assert.ok(log._list.y > listTop, 'the list starts below the extra rows');
+});
+
+test('toasts are no wider than the canvas', () => {
+	canvas.setSize(260, 400);
+	const toast = G.Toast.show(canvas, 'A message long enough to need wrapping in a toast this narrow.', { duration: 0 });
+	settle();
+	const stack = toast.parent;
+	assert.ok(stack.x >= 0 && stack.right <= 260, `stack at ${stack.x}..${stack.right}`);
+	assert.equal(toast.width, 260 - 24);
+	const narrow = toast.height;
+	canvas.setSize(1000, 400);
+	settle();
+	assert.equal(toast.width, 300);
+	assert.ok(toast.height < narrow, 'fewer lines at full width');
+});
+
+test('a progress bar too small for its percentage shows none', () => {
+	const bar = new G.ProgressBar(canvas);
+	bar.setBounds(0, 0, 200, 20);
+	bar.value = 0.4;
+	settle();
+	assert.equal(bar._text.hidden, false);
+	bar.setSize(12, 200);
+	settle();
+	assert.equal(bar._text.hidden, true, 'rather than a cut-off number');
+	bar.setSize(200, 20);
+	settle();
+	assert.equal(bar._text.hidden, false);
+});
+
+test('tabs along the bottom scroll when they do not fit, and the layout settles', () => {
+	const tabs = new G.TabControl(canvas);
+	tabs.setBounds(0, 0, 90, 120);
+	tabs.setTabStripPosition(Pos.Bottom);
+	for (const name of ['First tab', 'Second tab', 'Third tab']) tabs.addPage(name);
+	settle();
+	const [left, right] = tabs._scroll;
+	assert.ok(!left.hidden && !right.hidden, 'the arrows show');
+	const strip = tabs.tabStrip;
+	assert.ok(left.y >= strip.y && left.bottom <= strip.bottom, 'on the strip, at the bottom');
+	assert.equal(tabs.children.at(-1), right, 'above the tabs');
+	assert.equal(canvas._layoutWanted, false, 'and asking for no further layout');
+	const order = tabs.children.slice();
+	settle();
+	assert.deepEqual(tabs.children, order);
+	tabs.width = 400;
+	settle();
+	assert.ok(left.hidden && right.hidden);
+});
+
+test('a tweak label too long for its column ends in an ellipsis and tells the rest in a tooltip', () => {
+	const params = { v: 1 };
+	const panel = new G.TweakPanel(canvas, { title: 'Panel' });
+	panel.width = 180;
+	const c = panel.add(params, 'v', 0, 1).name('directionalLightShadowBias');
+	settle();
+	assert.equal(c._label.truncated, true);
+	assert.equal(c._label.toolTip?.text, 'directionalLightShadowBias');
+	c.name('bias');
+	settle();
+	assert.equal(c._label.truncated, false);
+	assert.equal(c._label.toolTip?.text ?? null, null, 'no tooltip once the name fits');
+	panel.width = 60;
+	settle();
+	assert.deepEqual(outside(panel).map(k => k.constructor.name), []);
+});
+
+test('a tweak panel in a container that fits its content is as tall as it needs', () => {
+	const flow = new G.LayoutFlow(canvas);
+	flow.setBounds(0, 0, 600, 10);
+	const params = { a: 1, b: 2, c: 3, d: true };
+	const panel = new G.TweakPanel(flow, { title: 'Panel' });
+	for (const key of Object.keys(params)) panel.add(params, key);
+	settle();
+	assert.ok(panel._scroll._vbar.hidden, 'not squeezed into the height the flow happened to have');
+	assert.equal(flow.height, panel.height);
+});
+
+test('a menu strip follows the width of its window', () => {
+	const strip = new G.MenuStrip(canvas);
+	strip.dock = Pos.Top;
+	for (const name of ['File', 'Edit', 'View']) strip.addItem(name);
+	settle();
+	assert.equal(strip.innerPanel.width, 1000);
+	canvas.setSize(300, 800);
+	settle();
+	assert.equal(strip.innerPanel.width, 300);
+	canvas.setSize(1400, 800);
+	settle();
+	assert.equal(strip.innerPanel.width, 1400);
+});
+
+test('the root of a tree has no caption, and says so quietly', () => {
+	const tree = new G.TreeControl(canvas);
+	assert.equal(tree.text, '');
+	tree.text = 'ignored';
+	assert.equal(tree.text, '');
+	assert.equal(tree.addNode('Child').text, 'Child');
+});
+
+test('secondary text is readable on every skin', () => {
+	// GWEN's "bright" label colour is white in the textured skin (for its dark panels), which
+	// vanishes on a window; captions and status lines use the skin's dim text instead.
+	const label = new G.Label(canvas);
+	label.text = 'caption';
+	label.makeColorDim();
+	assert.equal(label.textColor.toHex(), canvas.skin.colors.textDim.toHex());
+	const dark = new G.FlatSkin(new G.Renderer(), 'dark');
+	canvas.setSkin(dark);
+	settle();
+	assert.equal(label.textColor.toHex(), dark.colors.textDim.toHex(), 'and follows a change of skin');
+
+	const view = new G.TextureView(canvas);
+	const calendar = new G.Calendar(canvas);
+	settle();
+	for (const l of [view._status, ...view._captions, ...calendar._weekdays]) assert.equal(l.textColor.toHex(), dark.colors.textDim.toHex());
+});

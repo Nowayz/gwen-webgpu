@@ -122,6 +122,8 @@ export class Controller {
 		label.alignment = Pos.Left | Pos.CenterV;
 		label.text = this._name;
 		label.margin = [0, 0, 6, 0];
+		// A name too long for its column ends in "…", and shows whole as a tooltip.
+		label.ellipsis = true;
 		this.editor = new Base(row);
 		this.editor.dock = Pos.Fill;
 	}
@@ -136,6 +138,8 @@ export class Controller {
 	name(text) {
 		this._name = String(text);
 		this._label.text = this._name;
+		this._label.toolTip = null;
+		this.folder._resize();
 		return this;
 	}
 
@@ -743,6 +747,12 @@ export class TweakFolder extends Base {
 
 	postLayout(skin) {
 		super.postLayout?.(skin);
+		// A name shortened to fit its column is told in full by a tooltip. Decided here, once
+		// the labels have measured their text: in layout() a renamed one still has its old width.
+		for (const c of this._controllers) {
+			const cut = !c._label.hidden && c._label.truncated;
+			if (cut !== !!c._label.toolTip) c._label.toolTip = cut ? c._name : null;
+		}
 		const content = this._content;
 		let h = 0;
 		for (const child of content.children) if (!child.hidden) h += child.height + child.margin.top + child.margin.bottom;
@@ -844,8 +854,10 @@ export class TweakPanel extends Base {
 		// whenever the bar is hidden (and give way to it when it shows).
 		const width = Math.max(1, this._scroll.viewSize[0]);
 		if (this.root.width !== width) this.root.width = width;
-		// As tall as the contents, within limits.
-		const parent = this._parent, limit = Math.min(this.maxHeight, parent ? parent.height - this._y : Infinity);
+		// As tall as the contents, within limits: its own, and the room its parent has (unless
+		// the parent takes its height from what is in it, as a LayoutFlow does).
+		const parent = this._parent, room = parent && !parent.fitHeight ? parent.height - this._y : Infinity;
+		const limit = Math.min(this.maxHeight, room);
 		const want = Math.min(limit, this.root.height + this._padding.top + this._padding.bottom);
 		if (this.dock === Pos.None && Number.isFinite(want) && Math.abs(want - this._h) > 0.5) this.height = want;
 	}

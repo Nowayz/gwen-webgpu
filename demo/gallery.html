@@ -1,18 +1,55 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>GWEN WebGPU – gallery</title><style>html,body{margin:0;height:100%;overflow:hidden}#gui{display:block;width:100vw;height:100vh}</style></head><body>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GWEN WebGPU – gallery</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden } #gui { display: block; width: 100vw; height: 100vh }</style>
+</head>
+<body>
 <canvas id="gui"></canvas>
 <script type="module">
+// The newer controls on one page. Nothing is placed by hand: the blocks flow into rows that fit
+// the window, and the page scrolls when the window is too short for them, so every control is
+// in reach at any size. `?skin=light|dark|textured|simple` picks the skin.
 import * as G from '../src/index.js';
 const { Pos } = G;
 const el = document.getElementById('gui');
 const renderer = await G.WebGPURenderer.create(el);
 const skinName = new URLSearchParams(location.search).get('skin') || 'dark';
-const skin = skinName === 'textured' ? await G.TexturedSkin.load(renderer, '../assets/DefaultSkin.png') : skinName === 'simple' ? new G.SimpleSkin(renderer) : new G.FlatSkin(renderer, skinName);
+const skin = skinName === 'textured' ? await G.TexturedSkin.load(renderer, '../assets/DefaultSkin.png')
+	: skinName === 'simple' ? new G.SimpleSkin(renderer) : new G.FlatSkin(renderer, skinName);
 const canvas = new G.Canvas(skin);
 canvas.drawBackground = true;
 canvas.backgroundColor = skin.background ?? new G.Color(150, 170, 170);
 const host = new G.DomHost(el, canvas);
+
+// A scrolling page whose content is as wide as the window and wraps.
+const scroll = new G.ScrollControl(canvas);
+scroll.dock = Pos.Fill;
+scroll.setScroll(false, true);
+scroll.fitWidth = true;
+scroll.innerPanel.margin = 0;
+const page = new G.LayoutFlow(scroll);
+page.setPos(10, 10);
+page.margin = [0, 0, 10, 0];
+page.padding = [0, 0, 0, 10];
+page.gap = page.rowGap = 10;
+page.rowAlign = Pos.Top;
+/** Adds a block of the page: fixed size, or `stretch` to share the width left in its row. */
+const block = (control, width, height, stretch = false) => {
+	control.setSize(width, height ?? control.height);
+	// The flow sets the width from here on: `width`, more where the block stretches, and
+	// less where the page is narrower than that.
+	control.flowBasis = width;
+	control.flowStretch = stretch;
+	return control;
+};
+
+// --- tweak panel
 const params = { exposure: 1.2, samples: 64, shadows: true, name: 'Probe grid', mode: 'DDGI', tint: '#ff8800', fog: { r: 0.4, g: 0.6, b: 0.9, a: 0.5 }, position: { x: 1, y: 2.5, z: -3 }, rebuild() {} };
-const panel = new G.TweakPanel(canvas, { title: 'Lighting' }); panel.setPos(10, 10);
+const panel = new G.TweakPanel(page, { title: 'Lighting' });
+panel.flowBasis = panel.width;
 panel.add(params, 'exposure', 0, 4);
 panel.add(params, 'samples', 1, 256, 1);
 panel.add(params, 'shadows');
@@ -20,50 +57,121 @@ panel.add(params, 'name');
 panel.add(params, 'mode', ['DDGI', 'Radiance Cascades', 'Off']);
 panel.add(params, 'tint');
 panel.addColor(params, 'fog');
-const f = panel.addFolder('Transform'); f.add(params, 'position');
+panel.addFolder('Transform').add(params, 'position');
 panel.add(params, 'rebuild').name('Rebuild probes');
-let t = 0; panel.addPlot('frame', () => 8 + Math.sin((t += 0.2)) * 3 + Math.random() * 2, { unit: ' ms' });
+let t = 0;
+panel.addPlot('frame', () => 8 + Math.sin((t += 0.2)) * 3 + Math.random() * 2, { unit: ' ms' });
 
-const grid = new G.DataGrid(canvas); grid.setBounds(310, 10, 420, 220); grid.multiSelect = true;
-grid.columns = [{ title: 'Name', key: 'name' }, { title: 'Type', key: 'type', width: 90 }, { title: 'Size', key: 'size', width: 80, align: 'right', format: v => (v / 1024).toFixed(1) + ' KB' }];
-const types = ['Texture', 'Mesh', 'Material', 'Shader'];
-grid.rows = Array.from({ length: 50000 }, (_, i) => ({ name: `asset_${String(i).padStart(5, '0')}.${['png', 'glb', 'mat', 'wgsl'][i % 4]}`, type: types[i % 4], size: (i * 7919) % 900000 }));
-grid.sortBy('size', -1); grid.select(grid.view[2]); grid.setRowSelected(grid.view[3], true);
+// --- data grid, tree and console
+const grid = block(new G.DataGrid(page), 380, 220, true);
+grid.multiSelect = true;
+grid.columns = [
+	{ title: 'Name', key: 'name' },
+	{ title: 'Type', key: 'type', width: 90 },
+	{ title: 'Size', key: 'size', width: 80, align: 'right', format: v => (v / 1024).toFixed(1) + ' KB' },
+];
+const types = ['Texture', 'Mesh', 'Material', 'Shader'], extensions = ['png', 'glb', 'mat', 'wgsl'];
+grid.rows = Array.from({ length: 50000 }, (_, i) => ({ name: `asset_${String(i).padStart(5, '0')}.${extensions[i % 4]}`, type: types[i % 4], size: (i * 7919) % 900000 }));
+grid.sortBy('size', -1);
+grid.select(grid.view[2]);
+grid.setRowSelected(grid.view[3], true);
 
-const tv = new G.TreeView(canvas); tv.setBounds(740, 10, 220, 220);
-const scene = tv.root.add('Scene'); scene.expanded = true;
-const cam = scene.add('Camera'); const lights = scene.add('Lights'); lights.expanded = true; lights.add('Sun'); lights.add('Sky');
-const meshes = scene.add('Meshes'); for (let i = 0; i < 500; i++) meshes.add('Mesh ' + i);
-meshes.expanded = true; tv.select(lights.children[1]);
+const tree = block(new G.TreeView(page), 220, 220);
+const sceneNode = tree.root.add('Scene');
+sceneNode.expanded = true;
+sceneNode.add('Camera');
+const lights = sceneNode.add('Lights');
+lights.expanded = true;
+lights.add('Sun');
+lights.add('Sky');
+const meshes = sceneNode.add('Meshes');
+for (let i = 0; i < 500; i++) meshes.add('Mesh ' + i);
+meshes.expanded = true;
+tree.select(lights.children[1]);
 
-const con = new G.Console(canvas); con.setBounds(310, 240, 650, 160);
-con.info('Renderer ready (WebGPU)'); con.warn('Texture "roughness.png" is not a power of two'); con.error('Shader compile failed: line 42'); for (let i = 0; i < 5; i++) con.debug('frame tick'); con.info('Loaded scene.glb in 182 ms');
+const log = block(new G.Console(page), 420, 170, true);
+log.info('Renderer ready (WebGPU)');
+log.warn('Texture "roughness.png" is not a power of two');
+log.error('Shader compile failed: line 42');
+for (let i = 0; i < 5; i++) log.debug('frame tick');
+log.info('Loaded scene.glb in 182 ms');
 
-const row = new G.Base(canvas); row.setBounds(10, 420, 950, 30);
-const add = (c, w) => { c.dock = Pos.Left; c.margin = [0, 0, 10, 0]; if (w) c.width = w; return c; };
-const sw = add(new G.ToggleSwitch(row), 110); sw.text = 'Enabled'; sw.setChecked(true);
-const sw2 = add(new G.ToggleSwitch(row), 110); sw2.text = 'Off';
-const sb = add(new G.SpinBox(row), 90); sb.step = 0.01; sb.value = 3.14159; sb.unit = ' m'; sb.showButtons = true;
-const search = add(new G.SearchBox(row), 160);
-const dp = add(new G.DatePicker(row), 130); dp.value = new Date(2026, 10, 25);
-const split = add(new G.SplitButton(row), 110); split.text = 'Export'; split.menu.addItem('Export as PNG'); split.menu.addItem('Export as EXR');
-const combo = add(new G.ComboBox(row), 120); ['Nearest', 'Linear', 'Cubic'].forEach(t => combo.addItem(t, t));
-const k1 = add(new G.Knob(row), 30); k1.value = 0.65;
-const chk = add(new G.CheckBoxWithLabel(row), 90); chk.text = 'Check'; chk.checked = true;
+// --- a row of small inputs, which wraps like the page does
+const inputs = new G.LayoutFlow(page);
+inputs.flowFullRow = true;
+inputs.gap = 10;
+const input = (control, width) => { control.setSize(width, 22); return control; };
+const on = input(new G.ToggleSwitch(inputs), 100);
+on.text = 'Enabled';
+on.setChecked(true);
+input(new G.ToggleSwitch(inputs), 70).text = 'Off';
+const spin = input(new G.SpinBox(inputs), 90);
+spin.step = 0.01;
+spin.value = 3.14159;
+spin.unit = ' m';
+spin.showButtons = true;
+input(new G.SearchBox(inputs), 160);
+input(new G.DatePicker(inputs), 130).value = new Date(2026, 10, 25);
+const split = input(new G.SplitButton(inputs), 110);
+split.text = 'Export';
+split.menu.addItem('Export as PNG');
+split.menu.addItem('Export as EXR');
+const combo = input(new G.ComboBox(inputs), 120);
+['Nearest', 'Linear', 'Cubic'].forEach(name => combo.addItem(name, name));
+const knob = new G.Knob(inputs);
+knob.setSize(30, 30);
+knob.value = 0.65;
+const check = input(new G.CheckBoxWithLabel(inputs), 80);
+check.text = 'Check';
+check.checked = true;
+const toasts = input(new G.Button(inputs), 100);
+toasts.text = 'Show toasts';
 
-const cal = new G.Calendar(canvas); cal.setPos(10, 460); cal.value = new Date(2026, 10, 25);
-const curve = new G.CurveEditor(canvas); curve.setBounds(230, 460, 200, 150); curve.points = [{ x: 0, y: 0 }, { x: 0.25, y: 0.6 }, { x: 0.6, y: 0.7 }, { x: 1, y: 1 }];
-const grad = new G.GradientEditor(canvas); grad.setBounds(440, 460, 260, 44); grad.stops = [{ t: 0, color: '#000004' }, { t: 0.35, color: '#7b2382' }, { t: 0.7, color: '#f1605d' }, { t: 1, color: '#fcfdbf80' }];
-const hist = new G.Histogram(canvas); hist.setBounds(440, 512, 260, 98); const vals = []; for (let i = 0; i < 5000; i++) vals.push((Math.random() + Math.random() + Math.random()) / 3); hist.setData(vals, { bins: 40 });
-const ce = new G.ColorEditor(canvas); ce.setPos(710, 460); ce.setColor(new G.Color(60, 140, 230, 200), true);
-// a GPU texture for the viewer
-const tex = renderer.device.createTexture({ size: [64, 64], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-const data = new Float32Array(64 * 64 * 4); for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) { const i = (y * 64 + x) * 4; data[i] = x / 63 * 2; data[i + 1] = y / 63; data[i + 2] = ((x >> 3) + (y >> 3)) & 1; data[i + 3] = 1; }
-const f16 = new Uint16Array(data.length); const toHalf = v => { const f = new Float32Array([v]), u = new Uint32Array(f.buffer)[0]; const s = (u >>> 16) & 0x8000, e = ((u >>> 23) & 0xff) - 112, m = u & 0x7fffff; if (e <= 0) return s; if (e >= 31) return s | 0x7c00; return s | (e << 10) | (m >>> 13); };
-for (let i = 0; i < data.length; i++) f16[i] = toHalf(data[i]);
-renderer.device.queue.writeTexture({ texture: tex }, f16, { bytesPerRow: 64 * 8 }, [64, 64]);
-const view = new G.TextureView(canvas); view.setBounds(10, 660, 560, 230); view.texture = tex; view.setOptions({ exposure: -0.5 });
-G.Toast.show(canvas, 'Probe volume rebuilt in 34 ms.', { kind: 'success', title: 'Done', duration: 0 });
-G.Toast.show(canvas, 'Could not load sky.hdr', { kind: 'error', duration: 0 });
-Object.assign(globalThis, { G, canvas, renderer, host, panel, grid, ready: true });
-</script></body></html>
+// --- pickers and graphs
+const calendar = new G.Calendar(page);
+calendar.value = new Date(2026, 10, 25);
+const curve = block(new G.CurveEditor(page), 200, 150);
+curve.points = [{ x: 0, y: 0 }, { x: 0.25, y: 0.6 }, { x: 0.6, y: 0.7 }, { x: 1, y: 1 }];
+const graphs = block(new G.Base(page), 260, 150);
+const gradient = new G.GradientEditor(graphs);
+gradient.dock = Pos.Top;
+gradient.height = 44;
+gradient.margin = [0, 0, 0, 8];
+gradient.stops = [{ t: 0, color: '#000004' }, { t: 0.35, color: '#7b2382' }, { t: 0.7, color: '#f1605d' }, { t: 1, color: '#fcfdbf80' }];
+const histogram = new G.Histogram(graphs);
+histogram.dock = Pos.Fill;
+const samples = [];
+for (let i = 0; i < 5000; i++) samples.push((Math.random() + Math.random() + Math.random()) / 3);
+histogram.setData(samples, { bins: 40 });
+const colour = new G.ColorEditor(page);
+colour.setColor(new G.Color(60, 140, 230, 200), true);
+
+// --- a GPU texture in the viewer: a float gradient with a checker in blue
+const size = 64, texture = renderer.device.createTexture({ size: [size, size], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+const toHalf = v => {
+	const u = new Uint32Array(new Float32Array([v]).buffer)[0];
+	const s = (u >>> 16) & 0x8000, e = ((u >>> 23) & 0xff) - 112, m = u & 0x7fffff;
+	return e <= 0 ? s : e >= 31 ? s | 0x7c00 : s | (e << 10) | (m >>> 13);
+};
+const texels = new Uint16Array(size * size * 4);
+for (let y = 0; y < size; y++) {
+	for (let x = 0; x < size; x++) {
+		texels.set([(x / (size - 1)) * 2, y / (size - 1), ((x >> 3) + (y >> 3)) & 1, 1].map(toHalf), (y * size + x) * 4);
+	}
+}
+renderer.device.queue.writeTexture({ texture }, texels, { bytesPerRow: size * 8 }, [size, size]);
+const view = block(new G.TextureView(page), 300, 240, true);
+view.texture = texture;
+view.setOptions({ exposure: -0.5 });
+
+// Toasts float above the page for a few seconds; the button brings them back.
+const showToasts = () => {
+	G.Toast.show(canvas, 'Probe volume rebuilt in 34 ms.', { kind: 'success', title: 'Done', duration: 6, corner: 'bottom-right' });
+	G.Toast.show(canvas, 'Could not load sky.hdr', { kind: 'error', duration: 6, corner: 'bottom-right' });
+};
+toasts.onPress.add(showToasts);
+showToasts();
+Object.assign(globalThis, { G, canvas, renderer, host, panel, grid, page, ready: true });
+</script>
+</body>
+</html>

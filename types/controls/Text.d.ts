@@ -1,6 +1,12 @@
 import { Rect } from '../core/types.js';
 import { Base } from './Base.js';
 /**
+ * `text`, shortened with an ellipsis to fit `width` logical pixels in `font`.
+ * @param {import('../render/Renderer.js').Renderer} r
+ * @returns {[string, number]} the text to draw and its width
+ */
+export declare function fitText(r: import('../render/Renderer.js').Renderer, font: any, text: any, width: any): [string, number];
+/**
  * A run of text (Gwen::ControlsInternal::Text). Labels own exactly one.
  *
  * When wrapping is on, the string is split into child Text controls, one per
@@ -16,6 +22,9 @@ export declare class Text extends Base {
     _colorOverride: any;
     /** Draw in the skin's disabled colour (see Label.updateColours). */
     _dimmed: boolean;
+    /** Shorten text that is wider than its parent with "…" (see Label.ellipsis). */
+    _ellipsis: boolean;
+    _fitted: any;
     _wrap: boolean;
     _textChanged: boolean;
     /** @type {Text[]} */
@@ -34,6 +43,10 @@ export declare class Text extends Base {
     set textColorOverride(c: any);
     get dimmed(): boolean;
     set dimmed(b: boolean);
+    get ellipsis(): boolean;
+    set ellipsis(b: boolean);
+    /** True while an ellipsis stands in for the end of the text. */
+    get truncated(): boolean;
     get wrap(): boolean;
     set wrap(b: boolean);
     onScaleChanged(): void;

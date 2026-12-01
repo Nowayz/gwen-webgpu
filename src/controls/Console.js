@@ -4,11 +4,19 @@ import { Platform } from '../core/State.js';
 import { Input } from '../input/Input.js';
 import { Base } from './Base.js';
 import { Button } from './Button.js';
+import { LayoutFlow } from './Misc.js';
 import { SearchBox } from './SearchBox.js';
 import { VirtualList } from './VirtualList.js';
 
 const LEVELS = ['error', 'warn', 'info', 'debug'];
 const LEVEL_TITLES = { error: 'Errors', warn: 'Warnings', info: 'Info', debug: 'Debug' };
+/** Height of the controls in the tool bar. */
+const BAR_HEIGHT = 21;
+/** As wide as its caption needs. */
+const fitButton = b => {
+	b.sizeToContents();
+	b.setSize(b.width + 12, BAR_HEIGHT);
+};
 
 class ConsoleRow extends Base {
 	constructor(list) {
@@ -149,32 +157,31 @@ export class Console extends Base {
 		this.onEntryActivated = new Event();
 		this.onEntryAdded = new Event();
 
-		const bar = (this._toolbar = new Base(this));
+		// The filter box and the level buttons share a row while there is room, and wrap
+		// onto a second one in a narrow console instead of sliding out of it.
+		const bar = (this._toolbar = new LayoutFlow(this));
 		bar.dock = Pos.Top;
-		bar.height = 24;
+		bar.gap = bar.rowGap = 3;
 		bar.padding = [0, 0, 0, 3];
-		const clear = new Button(bar);
-		clear.text = 'Clear';
-		clear.dock = Pos.Right;
-		clear.margin = [3, 0, 0, 0];
-		clear.width = 50;
-		clear.onPress.add(() => this.clear());
+		const search = (this._search = new SearchBox(bar));
+		search.height = BAR_HEIGHT;
+		search.flowStretch = true;
+		search.flowBasis = 110;
+		search.placeholder = 'Filter';
+		search.onSearch.add((_s, { query }) => { this.filterText = query; });
 		this._levelButtons = {};
-		for (const level of [...LEVELS].reverse()) {
+		for (const level of LEVELS) {
 			const b = (this._levelButtons[level] = new Button(bar));
 			b.isToggle = true;
 			b.toggleState = true;
-			b.dock = Pos.Right;
-			b.margin = [3, 0, 0, 0];
 			b.text = LEVEL_TITLES[level];
-			b.sizeToContents();
-			b.width += 12;
+			fitButton(b);
 			b.onToggle.add(() => this.setLevelVisible(level, b.toggleState));
 		}
-		const search = (this._search = new SearchBox(bar));
-		search.dock = Pos.Fill;
-		search.placeholder = 'Filter';
-		search.onSearch.add((_s, { query }) => { this.filterText = query; });
+		const clear = new Button(bar);
+		clear.text = 'Clear';
+		clear.setSize(50, BAR_HEIGHT);
+		clear.onPress.add(() => this.clear());
 
 		this._list = new ConsoleList(this);
 		this._list.dock = Pos.Fill;
@@ -282,8 +289,7 @@ export class Console extends Base {
 			const text = n ? `${LEVEL_TITLES[level]} ${n > 999 ? '999+' : n}` : LEVEL_TITLES[level];
 			if (b.text !== text) {
 				b.text = text;
-				b.sizeToContents();
-				b.width += 12;
+				fitButton(b);
 			}
 		}
 	}

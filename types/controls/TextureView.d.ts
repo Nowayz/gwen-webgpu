@@ -2,6 +2,7 @@ import { Event } from '../core/Event.js';
 import { Base } from './Base.js';
 import { Button } from './Button.js';
 import { Label } from './Label.js';
+import { LayoutFlow } from './Misc.js';
 declare class TextureArea extends Base {
     _view: any;
     cursor: 6;
@@ -19,6 +20,7 @@ declare class TextureArea extends Base {
     onMouseClickLeft(x: any, y: any, down: any): void;
     onMouseMoved(x: any, y: any): void;
     onCaptureLost(): void;
+    onBoundsChanged(ox: any, oy: any, ow: any, oh: any): void;
     onMouseDoubleClickLeft(): void;
     onMouseWheeled(delta: any): boolean;
 }
@@ -31,6 +33,9 @@ declare class TextureArea extends Base {
  *
  * The texture must come from the renderer's GPUDevice and have
  * TEXTURE_BINDING usage. GWEN Textures (images) work too.
+ *
+ * The tool bars wrap onto further rows in a narrow view, so every control stays
+ * in reach at any size.
  */
 export declare class TextureView extends Base {
     #private;
@@ -45,8 +50,10 @@ export declare class TextureView extends Base {
     panY: number;
     onOptionsChanged: Event;
     _hover: number[];
-    _toolbar: Base;
-    _bottom: Base;
+    _captions: any[];
+    _buttons: any[];
+    _toolbar: LayoutFlow;
+    _bottom: LayoutFlow;
     _area: TextureArea;
     _status: Label;
     _channels: any;
@@ -55,9 +62,9 @@ export declare class TextureView extends Base {
     _layer: any;
     _min: any;
     _max: any;
-    _flip: Button;
-    _checker: Button;
     _srgb: Button;
+    _checker: Button;
+    _flip: Button;
     constructor(parent: any, name: any);
     get texture(): any;
     set texture(t: any);
@@ -72,5 +79,7 @@ export declare class TextureView extends Base {
     _zoomChanged(): void;
     _pointer(): number[];
     _hoverAt(p: any): void;
+    layout(skin: any): void;
+    onScaleChanged(): void;
 }
 export {};

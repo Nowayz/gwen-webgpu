@@ -22,6 +22,11 @@ export class ScrollControl extends Base {
 		this._anchorY = { amount: 0, range: 0, px: 0, end: false };
 		/** Hide scroll bars when the content fits (otherwise they are shown disabled). */
 		this.autoHideBars = true;
+		/**
+		 * Give the undocked content the width of the view, for content that wraps to the width
+		 * it is given (text, a LayoutFlow) and scrolls up and down only. Use with setScroll(false, true).
+		 */
+		this.fitWidth = false;
 		this.mouseInputEnabled = false;
 
 		this._vbar = new VerticalScrollBar(this);
@@ -163,15 +168,26 @@ export class ScrollControl extends Base {
 	/**
 	 * Size of the scrolled content, [width, height]: by default the extent of the visible
 	 * children. Override it when the size is known without measuring them.
+	 *
+	 * A docked child counts only in the direction it does not stretch in. Its size in the
+	 * other one is that of the inner panel, and a panel measured by what follows it would
+	 * never get smaller again.
 	 */
 	contentExtent() {
-		let w = 0, h = 0;
+		let w = 0, h = 0, farW = 0, farH = 0;
 		for (const child of this._innerPanel.children) {
 			if (child.hidden) continue;
-			w = Math.max(w, child.right);
-			h = Math.max(h, child.bottom);
+			const dock = child.dock, m = child.margin;
+			if (dock === Pos.None) {
+				w = Math.max(w, child.right);
+				h = Math.max(h, child.bottom);
+			} else if (dock === Pos.Top) h = Math.max(h, child.bottom);
+			else if (dock === Pos.Left) w = Math.max(w, child.right);
+			// Docked to the far edges, a child is placed from the panel's size: only its own size is known.
+			else if (dock === Pos.Bottom) farH += child.height + m.top + m.bottom;
+			else if (dock === Pos.Right) farW += child.width + m.left + m.right;
 		}
-		return [w, h];
+		return [w + farW, h + farH];
 	}
 
 	updateScrollBars() {
@@ -201,6 +217,14 @@ export class ScrollControl extends Base {
 		const barW = vbar.hidden ? 0 : vbar.width, barH = hbar.hidden ? 0 : hbar.height;
 		if (canH) inner.setSize(Math.max(W, contentW), Math.max(H, contentH));
 		else inner.setSize(W - (barW ? barW - 1 : 0), Math.max(H, contentH));
+		if (this.fitWidth) {
+			// The content's height follows from its width, so this settles over the layout passes.
+			for (const child of inner.children) {
+				if (child.hidden || child.dock !== Pos.None) continue;
+				const width = Math.max(1, W - barW - child.x - child.margin.right);
+				if (child.width !== width) child.width = width;
+			}
+		}
 
 		vbar.contentSize = inner.height;
 		vbar.viewableContentSize = H - barH;

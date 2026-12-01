@@ -61,7 +61,7 @@ export class Inspector {
 		const stats = (this._stats = new Label(bar));
 		stats.dock = Pos.Fill;
 		stats.alignment = Pos.Right | Pos.CenterV;
-		stats.makeColorBright();
+		stats.makeColorDim();
 
 		const tree = (this.tree = new TreeView(win));
 		tree.dock = Pos.Top;
@@ -109,7 +109,7 @@ export class Inspector {
 				nextStats = now + 0.5;
 				const s = canvas.skin.renderer.stats ?? {};
 				const replay = s.quads ? Math.round((100 * (s.replayed ?? 0)) / s.quads) : 0;
-				stats.text = `${s.quads ?? 0} quads · ${s.drawCalls ?? 0} draws · ${replay}% replayed`;
+				stats.text = `${s.quads ?? 0} quads · ${s.drawCalls ?? 0} draw${s.drawCalls === 1 ? '' : 's'} · ${replay}% replayed`;
 			}
 			return !win.disposed;
 		}));

@@ -71,7 +71,7 @@ export { ColorLerpBox, ColorSlider, ColorDisplay, ColorPicker, HSVColorPicker } 
 export { CrossSplitter, SplitterVertical, SplitterHorizontal } from './controls/Splitters.js';
 export {
 	Highlight, Rectangle, GroupBox, ProgressBar, RichLabel, PageControl, StatusBar, ToolBarButton, ToolBarStrip,
-	FieldLabel, FilePicker, FolderPicker, LayoutPosition, LayoutCenter, LayoutTile,
+	FieldLabel, FilePicker, FolderPicker, LayoutPosition, LayoutCenter, LayoutTile, LayoutFlow,
 } from './controls/Misc.js';
 
 export { Dialogs } from './util/Dialogs.js';
