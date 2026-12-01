@@ -258,6 +258,7 @@ export class VariableList extends VirtualList {
 		const n = this._rowCount;
 		if (!(index >= 0 && index < n)) return;
 		this.updateScrollBars();
+		if (this.viewSize[1] <= 0 || this._measuredWidth < 0) { this._revealLater = index; this.invalidate(); return; }
 		const vh = this.viewSize[1], h = this.#measure(index), top = this._rowTop(index), scroll = this.scrollY;
 		let row = index, into = 0;
 		if (top >= scroll && top + h <= scroll + vh) return;

@@ -2665,3 +2665,24 @@ test('code editor: a million lines', () => {
 	assert.equal(ed.getLine(999999), 'const' + 'x'.repeat(20));
 	ed.dispose();
 });
+
+test('virtual list: a row asked for before the list has a size is shown at the first layout', () => {
+	const holder = new G.Base(canvas);
+	holder.setBounds(0, 0, 300, 200);
+	const list = new G.VirtualList(holder);
+	list.dock = Pos.Fill;
+	list.onCreateRow = l => new G.Base(l);
+	list.rowCount = 1000;
+	list.scrollToIndex(500);
+	settle();
+	const [first, last] = list.visibleRange;
+	assert.ok(first <= 500 && last >= 500, `rows ${first} to ${last} show`);
+	const view = new G.BufferView(canvas);
+	view.setBounds(0, 200, 700, 200);
+	view.data = new Uint8Array(65536);
+	view.goTo(0x8000);
+	settle();
+	assert.ok(view._list.rowFor(0x800), 'the row of the caret shows');
+	holder.dispose();
+	view.dispose();
+});

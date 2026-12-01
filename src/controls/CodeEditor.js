@@ -243,13 +243,20 @@ export class CodeEditor extends VirtualList {
 		this._redo = [];
 		this._states = [];
 		this._valid = 0;
-		let longest = 0;
-		for (const line of this._lines) if (line.length > longest) longest = line.length;
-		this._longest = longest;
+		this._longest = 0;
+		for (const line of this._lines) this.#noteLength(line);
 		this.rowCount = this._lines.length;
 		this.refresh();
 		this.scrollY = 0;
 		this.onTextChanged.call(this, {});
+	}
+
+	/** Keeps the length of the longest line, in the columns it is drawn in (an indent of tabs counts in full). */
+	#noteLength(line) {
+		let n = line.length;
+		if (n + 64 <= this._longest) return;
+		for (let i = 0; i < n && line.charCodeAt(i) === 9; i++) n += this.tabSize - 1;
+		if (n > this._longest) this._longest = n;
 	}
 
 	get lineCount() { return this._lines.length; }
@@ -358,7 +365,7 @@ export class CodeEditor extends VirtualList {
 		const end = { line: a.line + fresh.length - 1, col: fresh[fresh.length - 1].length + (fresh.length === 1 ? head.length : 0) };
 		fresh[0] = head + fresh[0];
 		fresh[fresh.length - 1] += tail;
-		for (const line of fresh) if (line.length > this._longest) this._longest = line.length;
+		for (const line of fresh) this.#noteLength(line);
 		const sameCount = fresh.length === gone;
 		if (fresh.length === 1 && gone === 1) lines[a.line] = fresh[0];
 		else if (fresh.length < 30000) lines.splice(a.line, gone, ...fresh);
@@ -710,7 +717,7 @@ export class CodeEditor extends VirtualList {
 	layout(skin) {
 		const m = this.#measure(skin);
 		this.rowHeight = m.lineHeight + 2;
-		const width = m.gutter + Math.ceil(this._longest * m.charWidth * 1.02) + 40;
+		const width = m.gutter + Math.ceil(this._longest * m.charWidth) + 24;
 		this.contentWidth = width > this.viewSize[0] ? width : 0;
 		super.layout(skin);
 		this.#catchUp();
@@ -784,7 +791,7 @@ export class CodeEditor extends VirtualList {
 		if (this.lineNumbers) {
 			r.setDrawColor(skin.colors.surface);
 			r.drawFilledRect(gx, 0, m.gutter - 6, h);
-			if (markers) { r.setDrawColor(markers.some(k => (k.severity ?? 'error') === 'error') ? skin.colors.toast.error : skin.colors.toast.warning); r.drawFilledRect(gx, 0, 3, h); }
+			if (markers) { const worst = markers.some(k => (k.severity ?? 'error') === 'error') ? 'error' : markers.some(k => k.severity === 'warning') ? 'warning' : 'info'; r.setDrawColor(skin.colors.toast[worst]); r.drawFilledRect(gx, 0, 3, h); }
 			const label = String(i + 1);
 			r.setDrawColor(i === caret.line ? skin.colors.label.default : skin.colors.textDim);
 			r.renderText(font, gx + m.gutter - 12 - r.measureText(font, label).x, y, label);

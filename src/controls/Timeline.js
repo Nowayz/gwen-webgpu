@@ -114,7 +114,7 @@ class Track {
 	colorOf(index) {
 		const data = this.data, own = data.color?.(index);
 		if (own) return own;
-		const name = data.name ? data.name(index) : '';
+		const name = String(data.name?.(index) ?? '');
 		let color = this._colors.get(name);
 		if (!color) {
 			// A hue from the name, so that the same function is the same colour in every frame.
@@ -520,7 +520,7 @@ export class Timeline extends Base {
 					if (w >= MIN_LABEL && data.name) {
 						// The name where the span shows, not where it starts off screen.
 						const from = Math.max(left, 0), room = Math.min(right, width) - from - 8;
-						const label = room > 12 ? fitText(r, font, data.name(k), room)[0] : '';
+						const label = room > 12 ? fitText(r, font, String(data.name(k) ?? ''), room)[0] : '';
 						if (label) { r.setDrawColor(dark); r.renderText(font, g + from + 4, y + textY, label); }
 					}
 					i++;

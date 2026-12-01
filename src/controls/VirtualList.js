@@ -29,6 +29,8 @@ export class VirtualList extends ScrollControl {
 		/** Row control → index it shows (-1 for none). */
 		this._bound = new Map();
 		this._refreshAll = true;
+		/** A row asked to be scrolled to before the list had a size. */
+		this._revealLater = -1;
 		/** Hooks for use without subclassing. */
 		this.onCreateRow = null;
 		this.onBindRow = null;
@@ -136,6 +138,8 @@ export class VirtualList extends ScrollControl {
 		if (index < 0 || index >= this._rowCount) return;
 		this.updateScrollBars();
 		const [, vh] = this.viewSize, top = this._rowTop(index), height = this._rowSize(index), sy = this.scrollY;
+		// Before the list has a size there is no telling what shows: at the first layout, then.
+		if (vh <= 0) { this._revealLater = index; this.invalidate(); return; }
 		if (top < sy) this.scrollY = top;
 		else if (top + height > sy + vh) this.scrollY = top + height - vh;
 	}
@@ -151,6 +155,11 @@ export class VirtualList extends ScrollControl {
 
 	layout(skin) {
 		super.layout(skin);
+		if (this._revealLater >= 0 && this.viewSize[1] > 0) {
+			const index = this._revealLater;
+			this._revealLater = -1;
+			this.scrollToIndex(index);
+		}
 		this.#placeRows();
 	}
 

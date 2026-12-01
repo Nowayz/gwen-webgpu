@@ -714,6 +714,234 @@ unit('New Controls', 'Texture View', (u) => {
 
 // ------------------------------------------------------------------------------------------- Tools
 
+// -------------------------------------------------------------------------------------- Large data
+
+/** The same "random" numbers on every run, so that the pages look the same in every screenshot. */
+const dice = (seed = 1) => () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) / 16777216;
+
+const SHADER = `// A fullscreen pass that tone-maps the scene.
+struct Uniforms {
+	exposure: f32,
+	whitePoint: f32,
+	resolution: vec2f,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var scene: texture_2d<f32>;
+@group(0) @binding(2) var sceneSampler: sampler;
+
+@vertex
+fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+	/* One triangle that covers the screen:
+	   no vertex buffer needed. */
+	let uv = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+	return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn reinhard(color: vec3f, white: f32) -> vec3f {
+	let numerator = color * (1.0 + color / (white * white));
+	return numerator / (1.0 + color);
+}
+
+@fragment
+fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+	let uv = position.xy / uniforms.resolution;
+	let hdr = textureSample(scene, sceneSampler, uv).rgb * uniforms.exposure;
+	let mapped = reinhard(hdr, uniforms.whitePoint);
+	return vec4f(pow(mapped, vec3f(1.0 / gamma)), 1.0);
+}
+`;
+
+unit('Large Data', 'Code Editor', (u) => {
+	const editor = new G.CodeEditor(u);
+	editor.setBounds(10, 10, 640, 400);
+	editor.language = 'wgsl';
+	editor.text = SHADER;
+	editor.markers = [{ line: 33, col: 26, endCol: 31, message: "unresolved value 'gamma'", severity: 'error' }, { line: 4, col: 1, endCol: 11, message: "'resolution' could be read from textureDimensions()", severity: 'info' }];
+	const status = new G.Label(u).set({ text: 'Line 1, column 1' });
+	status.setBounds(10, 416, 300, 18);
+	editor.onCaretMoved.add((_e, { line, col }) => { status.text = `Line ${line + 1}, column ${col + 1}` + (editor.hasSelection ? `  (${editor.selectedText.length} selected)` : ''); });
+	const language = new G.ComboBox(u);
+	language.setBounds(520, 414, 130, 22);
+	for (const name of ['wgsl', 'glsl', 'js', 'c', 'text']) language.addItem(name, name);
+	language.onSelection.add(() => { editor.language = language.selectedItem.name; });
+	const big = new G.Button(u).set({ text: 'Load 200,000 lines' });
+	big.setBounds(360, 414, 150, 22);
+	big.onPress.add(() => {
+		const lines = SHADER.split('\n'), out = [];
+		for (let i = 0; i < 200000; i++) out.push(lines[i % lines.length]);
+		editor.text = out.join('\n');
+		u.print(`Code editor: ${editor.lineCount.toLocaleString('en')} lines`);
+	});
+});
+
+unit('Large Data', 'Tree Grid', (u) => {
+	const grid = new G.TreeGrid(u);
+	grid.setBounds(10, 10, 640, 400);
+	// A profile: frames, the passes of each, the draws of each pass.
+	const rnd = dice(7), passes = ['Shadow maps', 'Depth prepass', 'Opaque', 'Sky', 'Transparent', 'Post-processing'], meshes = ['terrain', 'rocks', 'trees', 'water', 'character', 'props', 'decals'];
+	const frames = [];
+	for (let f = 0; f < 500; f++) {
+		const frame = { name: `Frame ${f + 1}`, ms: 0, calls: 0, children: [] };
+		for (const pass of passes) {
+			const node = { name: pass, ms: 0, calls: 0, children: [] };
+			for (let d = 0, n = 4 + Math.floor(rnd() * 20); d < n; d++) {
+				const draw = { name: `draw ${meshes[Math.floor(rnd() * meshes.length)]} #${d}`, ms: Math.round(rnd() * rnd() * 90) / 100, calls: 1 + Math.floor(rnd() * 40), children: [] };
+				node.ms += draw.ms; node.calls += draw.calls;
+				node.children.push(draw);
+			}
+			frame.ms += node.ms; frame.calls += node.calls;
+			frame.children.push(node);
+		}
+		frames.push(frame);
+	}
+	grid.columns = [
+		{ title: 'Name', key: 'name' },
+		{ title: 'GPU ms', key: 'ms', width: 90, align: 'right', format: v => v.toFixed(2) },
+		{ title: 'Draw calls', key: 'calls', width: 90, align: 'right' },
+	];
+	grid.setModel({ children: frames }, { children: n => n.children });
+	grid.expand(frames[0]);
+	grid.expand(frames[0].children[2]);
+	grid.onSelect.add((_g, { node }) => node && u.print(`Tree grid: ${node.name}, ${node.ms.toFixed(2)} ms`));
+	const all = new G.Button(u).set({ text: 'Expand all' });
+	all.setBounds(10, 416, 110, 22);
+	all.onPress.add(() => { grid.expandAll(); u.print(`Tree grid: ${grid.rowCount.toLocaleString('en')} rows`); });
+	const none = new G.Button(u).set({ text: 'Collapse all' });
+	none.setBounds(126, 416, 110, 22);
+	none.onPress.add(() => grid.collapseAll());
+	new G.Label(u).set({ text: 'Click a header to sort the children of every node.' }).setBounds(250, 418, 400, 18);
+});
+
+unit('Large Data', 'Timeline', (u) => {
+	const timeline = new G.Timeline(u);
+	timeline.setBounds(10, 10, 640, 300);
+	// A second of frames on two threads, and what the GPU did meanwhile.
+	const rnd = dice(3), names = ['update', 'physics', 'animation', 'culling', 'render', 'shadows', 'opaque', 'transparent', 'post', 'present', 'audio', 'scripts'];
+	const cpu = { start: [], end: [], depth: [], id: [] }, worker = { start: [], end: [], depth: [], id: [] }, gpu = { start: [], end: [], id: [] };
+	const add = (t, a, b, d, id) => { t.start.push(a); t.end.push(b); t.depth?.push(d); t.id.push(id); };
+	for (let f = 0, t = 0; f < 4000; f++) {
+		const length = 12 + rnd() * 8;
+		add(cpu, t, t + length * 0.9, 0, 0);
+		for (let k = 0, at = t + 0.2; k < 4; k++) {
+			const w = length * (0.12 + rnd() * 0.1);
+			add(cpu, at, at + w, 1, 1 + ((f + k) % 4));
+			for (let j = 0, inner = at + 0.1; j < 3 && rnd() > 0.2; j++) { const iw = w * (0.15 + rnd() * 0.12); add(cpu, inner, inner + iw, 2, 5 + Math.floor(rnd() * 7)); inner += iw + 0.05; }
+			at += w + 0.15;
+		}
+		add(worker, t + 1, t + 1 + length * 0.3, 0, 10);
+		add(worker, t + 1.5, t + 1 + length * 0.2, 1, 11);
+		add(gpu, t + length * 0.3, t + length * 0.55, 0, 5);
+		add(gpu, t + length * 0.56, t + length * 0.9, 0, 6);
+		t += length;
+	}
+	const track = (title, t) => timeline.addTrack(title, { start: Float64Array.from(t.start), end: Float64Array.from(t.end), depth: t.depth && Uint8Array.from(t.depth), name: i => names[t.id[i]] });
+	track('Main thread', cpu);
+	track('Worker', worker);
+	track('GPU', gpu);
+	timeline.zoomTo(0, 120);
+	const info = new G.Label(u).set({ text: `${(cpu.start.length + worker.start.length + gpu.start.length).toLocaleString('en')} spans. Wheel zooms, drag pans, double click zooms to a span.` });
+	info.setBounds(10, 316, 640, 18);
+	timeline.onSpanSelected.add((_t, { track: which, index }) => { if (index >= 0) u.print(`Timeline: ${['Main thread', 'Worker', 'GPU'][which]} span ${index}`); });
+	const fit = new G.Button(u).set({ text: 'Show all' });
+	fit.setBounds(10, 340, 100, 22);
+	fit.onPress.add(() => timeline.zoomToFit());
+});
+
+unit('Large Data', 'Buffer View', (u) => {
+	// Vertices as a renderer packs them: position, normal, uv as halves, colour.
+	const count = 50000, stride = 32, buffer = new ArrayBuffer(count * stride), dv = new DataView(buffer), rnd = dice(11);
+	const half = v => { const f = new Float32Array([v]), b = new Uint32Array(f.buffer)[0]; return v === 0 ? 0 : ((b >> 16) & 0x8000) | ((((b >> 23) & 0xff) - 112) << 10) | ((b >> 13) & 0x3ff); };
+	for (let i = 0; i < count; i++) {
+		const o = i * stride, a = i * 0.05, r = 2 + Math.sin(i * 0.013);
+		dv.setFloat32(o, Math.cos(a) * r, true); dv.setFloat32(o + 4, i * 0.002, true); dv.setFloat32(o + 8, Math.sin(a) * r, true);
+		dv.setFloat32(o + 12, Math.cos(a), true); dv.setFloat32(o + 16, 0, true); dv.setFloat32(o + 20, Math.sin(a), true);
+		dv.setUint16(o + 24, half((i % 64) / 64), true); dv.setUint16(o + 26, half(Math.floor(i / 64) % 64 / 64), true);
+		dv.setUint8(o + 28, Math.floor(rnd() * 256)); dv.setUint8(o + 29, Math.floor(rnd() * 256)); dv.setUint8(o + 30, Math.floor(rnd() * 256)); dv.setUint8(o + 31, 255);
+	}
+	const fields = [{ name: 'position', type: 'f32', count: 3 }, { name: 'normal', type: 'f32', count: 3 }, { name: 'uv', type: 'f16', count: 2 }, { name: 'color', type: 'u8', count: 4 }];
+	const table = new G.BufferView(u);
+	table.setBounds(10, 10, 760, 200);
+	table.data = buffer;
+	table.fields = fields;
+	const hex = new G.BufferView(u);
+	hex.setBounds(10, 220, 760, 200);
+	hex.data = buffer;
+	// The same bytes two ways: selecting in one selects in the other.
+	let linking = false;
+	const link = (from, to) => from.onSelectionChanged.add((_v, { start, end }) => { if (linking) return; linking = true; to.select(start, end); linking = false; });
+	link(table, hex);
+	link(hex, table);
+	table.select(stride * 2, stride * 2 + 4);
+});
+
+unit('Large Data', 'Pickers', (u) => {
+	new G.Label(u).set({ text: 'A drop-down with a million options:' }).setBounds(10, 12, 240, 18);
+	const big = new G.DropDown(u);
+	big.setBounds(250, 10, 220, 22);
+	big.placeholder = 'Choose an asset';
+	const kinds = ['texture', 'mesh', 'material', 'shader', 'sound'];
+	big.setItems(1e6, i => `${kinds[i % 5]}_${i.toString(36).padStart(4, '0')}`);
+	big.onSelection.add((_c, { index, text }) => u.print(`Drop-down: ${text} (${index.toLocaleString('en')})`));
+	new G.Label(u).set({ text: 'One with a few, from an array:' }).setBounds(10, 44, 240, 18);
+	const few = new G.DropDown(u);
+	few.setBounds(250, 42, 220, 22);
+	few.items = ['Nearest', 'Linear', 'Bilinear', 'Trilinear', 'Anisotropic 2×', 'Anisotropic 4×', 'Anisotropic 8×', 'Anisotropic 16×'];
+	few.selectedIndex = 3;
+	few.onSelection.add((_c, { text }) => u.print(`Drop-down: ${text}`));
+	const palette = new G.CommandPalette(u.canvas);
+	const say = text => () => u.print(`Command: ${text}`);
+	palette.commands = [
+		['File: New Scene', 'Ctrl+N'], ['File: Open…', 'Ctrl+O'], ['File: Save', 'Ctrl+S'], ['File: Save All'], ['File: Export glTF'],
+		['Edit: Undo', 'Ctrl+Z'], ['Edit: Redo', 'Ctrl+Y'], ['Edit: Duplicate Selection', 'Ctrl+D'], ['Edit: Delete Selection', 'Del'],
+		['View: Toggle Wireframe', 'W'], ['View: Toggle Grid', 'G'], ['View: Reset Camera', 'Home'], ['View: Frame Selection', 'F'], ['View: Toggle Statistics'],
+		['Render: Rebuild Shaders', 'F5'], ['Render: Capture Frame', 'F12'], ['Render: Toggle Shadows'], ['Render: Toggle Bloom'], ['Render: Cycle Debug View'],
+		['Window: Inspector'], ['Window: Console'], ['Window: Profiler'], ['Help: Keyboard Shortcuts'], ['Help: About'],
+	].map(([title, shortcut]) => ({ title, shortcut, run: say(title) }));
+	const open = new G.Button(u).set({ text: 'Open the command palette' });
+	open.setBounds(10, 84, 220, 26);
+	open.onPress.add(() => palette.open());
+	new G.Label(u).set({ text: 'or Ctrl+Shift+P. Type a few letters of a command: "tw", "fsa", "rbs".' }).setBounds(240, 89, 460, 18);
+	u.addAccelerator('Ctrl + Shift + P', () => palette.open());
+});
+
+unit('Large Data', 'Variable List', (u) => {
+	// A log where every entry is as tall as it needs: a message, and a stack for the errors.
+	const rnd = dice(5), files = ['renderer.js', 'scene.js', 'loader.js', 'material.js', 'pipeline.js'], calls = ['compile', 'createPipeline', 'loadTexture', 'updateBindings', 'draw', 'resolve'];
+	const entry = i => {
+		const r = dice(i * 7919 + 1), level = r() < 0.12 ? 'error' : r() < 0.3 ? 'warn' : 'info';
+		const stack = level === 'error' ? Array.from({ length: 2 + Math.floor(r() * 4) }, () => `    at ${calls[Math.floor(r() * calls.length)]} (${files[Math.floor(r() * files.length)]}:${1 + Math.floor(r() * 900)})`) : [];
+		const text = level === 'error' ? `Failed to ${calls[Math.floor(r() * calls.length)]} for object ${i}` : level === 'warn' ? `Texture ${i} is not a power of two; mipmaps were skipped` : `Loaded asset ${i} in ${(r() * 40).toFixed(1)} ms`;
+		return { level, text, stack };
+	};
+	class Row extends G.Base {
+		render(skin) {
+			const e = this.entry, r = skin.renderer, font = skin.defaultFont;
+			if (!e) return;
+			if (this.index & 1) { r.setDrawColor(skin.colors.label.default.withAlpha(8)); r.drawFilledRect(0, 0, this.width, this.height); }
+			r.setDrawColor(e.level === 'error' ? skin.colors.toast.error : e.level === 'warn' ? skin.colors.toast.warning : skin.colors.toast.info);
+			r.drawFilledRect(0, 0, 3, this.height);
+			r.setDrawColor(e.level === 'error' ? skin.colors.console.error : e.level === 'warn' ? skin.colors.console.warn : skin.colors.label.default);
+			r.renderText(font, 10, 4, e.text);
+			r.setDrawColor(skin.colors.textDim);
+			e.stack.forEach((line, k) => r.renderText(skin.monoFont, 10, 4 + (k + 1) * 16, line));
+		}
+	}
+	const list = new G.VariableList(u);
+	list.setBounds(10, 10, 640, 400);
+	list.frame = 1;
+	list.onCreateRow = l => new Row(l);
+	list.onBindRow = (row, i) => { row.index = i; row.entry = entry(i); row.redraw(); };
+	list.onMeasureRow = i => 8 + (1 + entry(i).stack.length) * 16;
+	list.rowCount = 2000000;
+	void rnd;
+	const info = new G.Label(u).set({ text: 'Two million entries of different heights, measured as they come into view.' });
+	info.setBounds(10, 416, 500, 18);
+	const jump = new G.Button(u).set({ text: 'Go to entry 1,500,000' });
+	jump.setBounds(480, 414, 170, 22);
+	jump.onPress.add(() => list.scrollToIndex(1500000));
+});
+
 unit('Tools', 'Tweak Panel', (u) => {
 	const params = {
 		exposure: 1.0, bounces: 3, shadows: true, mode: 'DDGI', label: 'Main probe grid',
