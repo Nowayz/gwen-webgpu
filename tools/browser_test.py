@@ -406,8 +406,91 @@ async def main():
             diff = ImageChops.difference(ia, ib).getbbox()
             check("replayed frame is identical to a fully drawn one", diff is None, str(diff))
 
+            # --- scrolling moves what was drawn before instead of drawing it again: the result has to be
+            # the same picture, to the pixel, as drawing everything
+            await ev("for (let i = 0; i < 150; i++) app.print('line ' + i + ' of a log that is long enough to be cut off at the right edge of the output panel, word after word after word')")
+            shifted, wrong = 0, []
+            for name, target in [("Data Grid", "find(app.current, c => c instanceof G.DataGrid)._body"), ("Tree View", "find(app.current, c => c instanceof G.TreeView)"), ("Code Editor", "find(app.current, c => c instanceof G.CodeEditor)"), ("ScrollControl", "app.current"), ("Data Grid", "app.output._list")]:
+                await ev(f"app.select({name!r})"); await pg.wait_for_timeout(300)
+                for step in [1, 7, 63, -5, 400, -33]:
+                    r = await ev(f"""(async () => {{ const t = {target}; app.statusBar.hide(); await snap(canvas, renderer, {{ redraw: false }});
+                        t.scrollY = Math.max(0, t.scrollY + {step});
+                        const a = await snap(canvas, renderer, {{ redraw: false }}), stats = renderer.stats;
+                        renderer.replayEnabled = false; const b = await snap(canvas, renderer); renderer.replayEnabled = true;
+                        await snap(canvas, renderer, {{ redraw: false }}); app.statusBar.show();
+                        return [a === b, stats.replayed, stats.quads]; }})()""")
+                    shifted += r[1] > r[2] * 0.5
+                    if not r[0]: wrong.append(f"{name} by {step}")
+                await ev(f"{target}.scrollY = 0")
+            check("a scrolled frame replayed with a shift is identical to a fully drawn one (30 cases)", not wrong, ", ".join(wrong))
+            check("and most of such a frame is replayed", shifted >= 20, str(shifted))
+
+            # --- the controls for large data, through real input
+            await ev("setSkin('dark'); app.select('Code Editor')"); await pg.wait_for_timeout(300)
+            ed = "find(app.current, c => c instanceof G.CodeEditor)"
+            await ev(f"{ed}.scrollY = 0"); await pg.wait_for_timeout(200)
+            x, y = await ev(f"(() => {{ const e = {ed}, row = e.rowFor(1), p = row.localPosToCanvas(e._metrics.gutter + 2, 5); return [p.x, p.y]; }})()")
+            await click(x, y)
+            check("click puts the caret in the code editor", await ev(f"{ed}.hasFocus && {ed}.caret.line") == 1)
+            await pg.keyboard.type("let answer = 42;"); await pg.keyboard.press("Enter"); await pg.wait_for_timeout(150)
+            check("typing and Enter edit the text", await ev(f"[{ed}.getLine(1), {ed}.caret.line]") == ["let answer = 42;", 2], str(await ev(f"{ed}.getLine(1)")))
+            await pg.keyboard.press("Control+z"); await pg.keyboard.press("Control+z"); await pg.keyboard.press("Control+z"); await pg.keyboard.press("Control+z"); await pg.keyboard.press("Control+z"); await pg.wait_for_timeout(150)
+            check("undo takes it back", await ev(f"{ed}.getLine(1)") == "struct Uniforms {", str(await ev(f"{ed}.getLine(1)")))
+            await ev(f"{ed}.text = Array.from({{ length: 300000 }}, (_, i) => 'let v' + i + ' = ' + i + '; // line').join('\\n')"); await pg.wait_for_timeout(300)
+            took = await ev(f"(async () => {{ const e = {ed}; e.setCaret(299999, 3); await new Promise(requestAnimationFrame); const t = performance.now(); for (let i = 0; i < 30; i++) {{ canvas.inputCharacter('x'); await new Promise(requestAnimationFrame); }} return (performance.now() - t) / 30; }})()")
+            check("a keystroke at the end of 300,000 lines is a frame", took < 40, f"{took:.1f} ms per frame")
+
+            await ev("app.select('Timeline')"); await pg.wait_for_timeout(300)
+            tl = "find(app.current, c => c instanceof G.Timeline)"
+            x, y = await ev(f"at({tl}._lanes)")
+            before = await ev(f"{tl}.range")
+            await pg.mouse.move(x, y + OY); await pg.mouse.wheel(0, -240); await pg.wait_for_timeout(200)
+            after = await ev(f"{tl}.range")
+            check("the wheel zooms the timeline about the pointer", (after[1] - after[0]) < (before[1] - before[0]) * 0.8, str(after))
+            await pg.mouse.down(); await pg.mouse.move(x - 120, y + OY, steps=4); await pg.mouse.up(); await pg.wait_for_timeout(150)
+            check("dragging pans it", (await ev(f"{tl}.range"))[0] > after[0], str(await ev(f"{tl}.range")))
+            await ev(f"{tl}.zoomToFit()"); await pg.wait_for_timeout(200)
+            check("67,000 spans zoomed out draw as at most a mark per pixel", (await ev("renderer.stats.quads")) < 6000, str(await ev("renderer.stats")))
+
+            await ev("app.select('Pickers')"); await pg.wait_for_timeout(300)
+            dd = "find(app.current, c => c instanceof G.DropDown)"
+            await click_c(dd)
+            check("a click opens the drop-down with a million options", await ev(f"{dd}.isOpen && {dd}._popup.list._body._pool.length < 20"))
+            await pg.keyboard.type("mesh_00z"); await pg.wait_for_timeout(600)
+            check("typing narrows it to the seven that match", await ev(f"{dd}._popup.list.rowCount") == 7, str(await ev(f"{dd}._popup.list.rowCount")))
+            await pg.keyboard.press("ArrowDown"); await pg.keyboard.press("Enter"); await pg.wait_for_timeout(150)
+            check("Down and Return choose the second", await ev(f"[{dd}.isOpen, {dd}.text]") == [False, "mesh_00z6"], str(await ev(f"{dd}.text")))
+            await pg.keyboard.press("Control+Shift+P"); await pg.wait_for_timeout(200)
+            await pg.keyboard.type("tw"); await pg.wait_for_timeout(150); await pg.keyboard.press("Enter"); await pg.wait_for_timeout(150)
+            log = await ev("log")
+            check("the command palette runs a command found by two letters", "Command: View: Toggle Wireframe" in log, str(log[-3:]))
+
+            await ev("app.select('Variable List')"); await pg.wait_for_timeout(300)
+            vl = "find(app.current, c => c instanceof G.VariableList)"
+            x, y = await center(vl)
+            await pg.mouse.move(x, y + OY)
+            jumps = await ev(f"""(async () => {{ const l = {vl}; l.scrollToIndex(1500000); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+                let worst = 0;
+                for (let k = 0; k < 24; k++) {{
+                    const row = l.visibleRows.sort((a, b) => l.indexOf(a) - l.indexOf(b))[4], i = l.indexOf(row), before = row.localPosToCanvas(0, 0).y;
+                    canvas.inputMouseWheel(k < 12 ? 120 : -120); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+                    const now = l.rowFor(i); if (now) worst = Math.max(worst, Math.abs(Math.abs(now.localPosToCanvas(0, 0).y - before) - 120));
+                }}
+                return [worst, l.visibleRange[0]]; }})()""")
+            check("rows of a variable-height list move by the wheel step and nothing else, both ways", jumps[0] <= 1 and jumps[1] > 1400000, str(jumps))
+
+            await ev("app.select('Buffer View')"); await pg.wait_for_timeout(300)
+            bv = "app.current.innerPanel.children.filter(c => c instanceof G.BufferView)"
+            check("selecting in the table selects the same bytes in the hex view", await ev(f"JSON.stringify({bv}[0].selection) === JSON.stringify({bv}[1].selection) && {bv}[1].selection[0] === 64"), str(await ev(f"[{bv}[0].selection, {bv}[1].selection]")))
+            await ev("app.select('Tree Grid')"); await pg.wait_for_timeout(300)
+            tg = "find(app.current, c => c instanceof G.TreeGrid)"
+            took = await ev(f"(async () => {{ const g = {tg}; const t = performance.now(); g.expandAll(); await new Promise(requestAnimationFrame); const n = g.rowCount; g.collapseAll(); await new Promise(requestAnimationFrame); return [n, performance.now() - t]; }})()")
+            check("the tree grid opens and closes tens of thousands of rows in frames", took[0] > 40000 and took[1] < 400, str(took))
+            await ev("setSkin('textured')")
+
             # --- screenshots of the new controls in each skin family
-            for skin, page in [("dark", "Inputs"), ("light", "Data Grid"), ("dark", "Tweak Panel"), ("light", "Curves & Gradients"), ("textured", "Tree View")]:
+            for skin, page in [("dark", "Inputs"), ("light", "Data Grid"), ("dark", "Tweak Panel"), ("light", "Curves & Gradients"), ("textured", "Tree View"), ("dark", "Code Editor"), ("dark", "Timeline"), ("light", "Buffer View")]:
+                if page == "Code Editor": await ev("(() => { const e = find(app.pages['Code Editor'], c => c instanceof G.CodeEditor); e.text = e.text.length > 5000 ? app.pages['Code Editor'].shader : e.text; })()")
                 await ev(f"setSkin('{skin}'); app.select({page!r})"); await pg.mouse.move(1000, 700); await pg.wait_for_timeout(400)
                 await ev(quiet); await pg.wait_for_timeout(100)
                 url = await ev("snap()")

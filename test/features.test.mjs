@@ -2686,3 +2686,92 @@ test('virtual list: a row asked for before the list has a size is shown at the f
 	holder.dispose();
 	view.dispose();
 });
+
+// ---------------------------------------------------------------------------------------------
+// what a change costs
+
+test('redraw and layout cost what changed, not what exists', () => {
+	const panel = new G.Base(canvas);
+	panel.setBounds(0, 0, 600, 400);
+	const kids = Array.from({ length: 500 }, (_, i) => { const b = new G.Label(panel).set({ text: `label ${i}` }); b.setBounds((i % 10) * 60, Math.floor(i / 10) * 8, 58, 8); return b; });
+	settle();
+	// Asking for a redraw touches the control and its ancestors, not its 500 children.
+	let touched = 0;
+	for (const k of kids) { const before = k._paintStamp; Object.defineProperty(k, '_paintStamp', { get: () => before, set: () => { touched++; }, configurable: true }); }
+	panel.redraw();
+	assert.equal(touched, 0, 'no child is stamped by a redraw of the parent');
+	for (const k of kids) delete k._paintStamp;
+	settle();
+	// A layout pass visits what was invalidated, and the path down to it.
+	let laidOut = 0;
+	for (const k of kids) { const layout = k.layout; k.layout = function (skin) { laidOut++; return layout.call(this, skin); }; }
+	kids[250].text = 'changed';
+	settle();
+	assert.ok(laidOut >= 1 && laidOut <= 3, `${laidOut} controls laid out for one changed label`);
+	// A full pass gives the same bounds.
+	const bounds = () => kids.map(k => [k.x, k.y, k.width, k.height].join());
+	const before = bounds();
+	State.fullLayout = true;
+	panel.invalidate();
+	settle();
+	State.fullLayout = false;
+	assert.deepEqual(bounds(), before);
+	panel.dispose();
+});
+
+test('scrolling is by position: lists longer than any panel, and a log that follows its end', () => {
+	const list = new G.VirtualList(canvas);
+	list.setBounds(0, 0, 300, 200);
+	list.onCreateRow = l => new G.Base(l);
+	list.rowCount = 1e12;
+	settle();
+	list.scrollToBottom();
+	settle();
+	assert.equal(list.visibleRange[1], 1e12 - 1, 'the last of a million million rows');
+	assert.ok(list.innerPanel.height <= G.ScrollControl.MAX_EXTENT, 'the panel the rows sit in stays a size a renderer can address');
+	list.scrollToIndex(123456789012);
+	settle();
+	const row = list.rowFor(123456789012);
+	assert.ok(row && row.y >= 0 && row.y + row.height <= list.innerPanel.height);
+	// A console stays at the end while it is there, and stays put once the user has scrolled up.
+	const con = new G.Console(canvas);
+	con.setBounds(0, 200, 400, 200);
+	for (let i = 0; i < 200; i++) con.info(`line ${i}`);
+	settle();
+	const l = con._list;
+	assert.ok(Math.abs(l.scrollY - l.scrollRange[1]) < 1, 'at the end');
+	con.info('one more');
+	settle();
+	assert.ok(Math.abs(l.scrollY - l.scrollRange[1]) < 1, 'still at the end');
+	l.scrollY = 100;
+	settle();
+	con.info('and another');
+	settle();
+	assert.ok(Math.abs(l.scrollY - 100) < 1, 'scrolled up: new lines do not pull it down');
+	list.dispose();
+	con.dispose();
+});
+
+test('sorting helpers: natural keys, radix sorts and the stable reverse', async () => {
+	const { sortKey, sortStrings, radixSortNumbers, reverseStable } = await import('../src/core/Sort.js');
+	const natural = ['x10', 'x9', 'X2', 'x02', 'a', 'é', 'e2', 'b', ''].map((s, i) => [sortKey(s), i, s]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1])).map(e => e[2]);
+	assert.deepEqual(natural, ['', 'a', 'b', 'é', 'e2', 'X2', 'x02', 'x9', 'x10']);
+	assert.equal(sortKey(12), 12);
+	assert.equal(sortKey(null), '');
+	let seed = 3;
+	const rnd = n => (seed = (seed * 1103515245 + 12345) >>> 0) % n;
+	for (let round = 0; round < 200; round++) {
+		const n = rnd(500), iota = () => Uint32Array.from({ length: n }, (_, i) => i);
+		const words = Array.from({ length: n }, () => Array.from({ length: rnd(9) }, () => 'ab/_ 1'[rnd(6)]).join(''));
+		assert.deepEqual(sortStrings(iota(), words), iota().sort((a, b) => (words[a] < words[b] ? -1 : words[a] > words[b] ? 1 : a - b)), `strings, round ${round}`);
+		const numbers = Float64Array.from({ length: n }, () => [rnd(9) - 4, rnd(1000) / 7, -rnd(1000) * 1e9, 1e-310, -0, 0, Infinity, -Infinity, NaN][rnd(9)]);
+		const key = v => (v !== v ? Infinity : v);
+		for (const descending of [false, true]) {
+			const expect = iota().sort((a, b) => (key(numbers[a]) - key(numbers[b]) || 0) * (descending ? -1 : 1) || a - b);
+			assert.deepEqual(radixSortNumbers(iota(), numbers, descending), expect, `numbers, round ${round}`);
+		}
+		const up = sortStrings(iota(), words);
+		reverseStable(up, (a, b) => words[a] === words[b]);
+		assert.deepEqual(up, iota().sort((a, b) => (words[a] < words[b] ? 1 : words[a] > words[b] ? -1 : a - b)), `reverse, round ${round}`);
+	}
+});

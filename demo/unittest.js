@@ -757,6 +757,7 @@ unit('Large Data', 'Code Editor', (u) => {
 	editor.setBounds(10, 10, 640, 400);
 	editor.language = 'wgsl';
 	editor.text = SHADER;
+	u.shader = SHADER;
 	editor.markers = [{ line: 33, col: 26, endCol: 31, message: "unresolved value 'gamma'", severity: 'error' }, { line: 4, col: 1, endCol: 11, message: "'resolution' could be read from textureDimensions()", severity: 'info' }];
 	const status = new G.Label(u).set({ text: 'Line 1, column 1' });
 	status.setBounds(10, 416, 300, 18);
