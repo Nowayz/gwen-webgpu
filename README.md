@@ -225,6 +225,8 @@ white, meant for text on that skin's dark panels.)
   keyboard events (about 125 checks: interaction, replay correctness, device loss, fractional pixel ratios, the three.js overlay) and
   compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome that nothing is cut off (see "When there is not enough room").
+- `python3 tools/three_shot.py` – re-captures `docs/screenshots/three-overlay.png` from the three.js demo: the presented
+  frame, scene and GUI, copied out of the GPU. `AGENTS.md` says which screenshots to refresh when, and how.
 
 ## Known limits
 
