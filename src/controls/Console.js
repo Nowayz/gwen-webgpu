@@ -209,7 +209,7 @@ export class Console extends Base {
 		this._entries.push(entry);
 		if (this.#passes(entry)) {
 			this._view.push(entry);
-			this._list.rowCount = this._view.length;
+			this._list.setRowCount(this._view.length, true);
 		}
 		this.#trim();
 		this.#afterAdd(entry);

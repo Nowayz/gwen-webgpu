@@ -76,6 +76,16 @@ section('grid', () => {
 	record('grid 1M rows: text filter "shader"', time(() => { grid.filter = 'shader'; settle(canvas); }));
 	record('grid 1M rows: rows shown by "shader"', grid.rowCount, 'rows');
 	grid.filter = null; settle(canvas);
+	if ('filtering' in grid) {
+		// the same filter the way a user gets it: a slice per frame
+		grid.filterBudget = 6;
+		let worst = 0, frames = 0;
+		const total = time(() => { grid.filter = 'sh'; do { worst = Math.max(worst, time(() => frame(canvas))); frames++; } while (grid.filtering && frames < 100000); });
+		record('grid 1M rows: text filter in slices, longest frame', worst);
+		record('grid 1M rows: text filter in slices, until done', total);
+		grid.filterBudget = Infinity;
+		grid.filter = null; settle(canvas);
+	}
 
 	// a model instead of row objects
 	if (typeof grid.setModel === 'function') {

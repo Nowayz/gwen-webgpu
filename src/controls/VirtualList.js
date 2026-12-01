@@ -48,6 +48,19 @@ export class VirtualList extends ScrollControl {
 		this.refresh();
 	}
 
+	/**
+	 * Sets the number of items. With `keep`, the rows showing stay as they are bound: for
+	 * items added at the end (a log growing), where nothing that shows has changed.
+	 */
+	setRowCount(n, keep = false) {
+		if (!keep) return void (this.rowCount = n);
+		n = Math.min(VirtualList.MAX_ROWS, Math.max(0, Math.floor(Number(n) || 0)));
+		if (this._rowCount === n) return;
+		this._rowCount = n;
+		this._stale = true;
+		this.invalidate();
+	}
+
 	// Where rows are: one fixed height here; VariableList overrides these four.
 	/** @protected Top of row `i` in the content, in pixels. */
 	_rowTop(i) { return i * this._rowHeight; }

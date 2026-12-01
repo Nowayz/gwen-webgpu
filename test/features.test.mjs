@@ -1599,3 +1599,245 @@ test('secondary text is readable on every skin', () => {
 	settle();
 	for (const l of [view._status, ...view._captions, ...calendar._weekdays]) assert.equal(l.textColor.toHex(), dark.colors.textDim.toHex());
 });
+
+// ---------------------------------------------------------------------------------------------
+// large data
+
+test('data grid: text sorts in natural order whatever the data looks like', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(0, 0, 300, 200);
+	grid.columns = [{ title: 'Name', key: 'name' }, { title: 'N', key: 'n', width: 60 }];
+	const names = ['file 10', 'file 9', 'File 2', 'a1234567890', 'a:', 'a99999999999', 'a12345678901', 'a01', 'a1', 'ab', 'a', '', 'Zebra', 'éclair', 'eclair 2', 'file 9'];
+	grid.rows = names.map((name, i) => ({ name, n: i % 4, id: i }));
+	grid.sortBy('name');
+	const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+	const sorted = grid.view.map(r => r.name);
+	for (let i = 1; i < sorted.length; i++) {
+		// Signs are ordered by character code, not by the collator: only letters and digits are compared with it.
+		if (/[^\p{L}\p{N} ]/u.test(sorted[i - 1] + sorted[i])) continue;
+		assert.ok(collator.compare(sorted[i - 1], sorted[i]) <= 0, `${sorted[i - 1]} before ${sorted[i]}`);
+	}
+	assert.ok(sorted.indexOf('a1234567890') < sorted.indexOf('a12345678901') && sorted.indexOf('a12345678901') < sorted.indexOf('a99999999999'), 'longer numbers after shorter');
+	assert.ok(sorted.indexOf('a99999999999') < sorted.indexOf('a:'), 'a number before a sign that comes after the digits');
+	// Rows with the same key keep their order, in both directions.
+	const nine = grid.view.filter(r => r.name === 'file 9').map(r => r.id);
+	assert.deepEqual(nine, [1, 15]);
+	grid.sortBy('name', -1);
+	assert.deepEqual(grid.view.filter(r => r.name === 'file 9').map(r => r.id), [1, 15]);
+	const down = grid.view.map(r => r.name);
+	for (let i = 1; i < down.length; i++) {
+		if (/[^\p{L}\p{N} ]/u.test(down[i - 1] + down[i])) continue;
+		assert.ok(collator.compare(down[i - 1], down[i]) >= 0, `descending: ${down[i - 1]} before ${down[i]}`);
+	}
+	assert.ok(down.indexOf('a01') < down.indexOf('a1'), 'equal keys keep their order when the direction turns');
+	// Numbers, with ties and both directions.
+	grid.sortBy('n');
+	assert.deepEqual(grid.view.map(r => r.id), [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]);
+	grid.sortBy('n', -1);
+	assert.deepEqual(grid.view.map(r => r.id), [3, 7, 11, 15, 2, 6, 10, 14, 1, 5, 9, 13, 0, 4, 8, 12]);
+	// A column with numbers and text in it: numbers first.
+	grid.rows = [{ name: 'b' }, { name: 3 }, { name: 'a' }, { name: 1 }, { name: null }];
+	grid.sortBy('name');
+	assert.deepEqual(grid.view.map(r => r.name), [1, 3, null, 'a', 'b']);
+	grid.dispose();
+});
+
+test('data grid: a sort against the plain comparison, on random columns', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(0, 0, 300, 200);
+	grid.columns = [{ title: 'Text', key: 't' }, { title: 'Number', key: 'n' }];
+	let seed = 11;
+	const rnd = n => (seed = (seed * 1103515245 + 12345) >>> 0) % n;
+	for (let round = 0; round < 40; round++) {
+		const n = 1 + rnd(300), letters = 1 + rnd(3);
+		const rows = Array.from({ length: n }, (_, id) => ({ id, t: Array.from({ length: rnd(6) }, () => 'abc'[rnd(letters)]).join(''), n: [rnd(5), -rnd(5) / 3, 1e300, -0, NaN, Infinity, -Infinity][rnd(7)] }));
+		grid.rows = rows;
+		for (const dir of [1, -1]) {
+			grid.sortBy('t', dir);
+			assert.deepEqual(grid.view.map(r => r.id), [...rows].sort((a, b) => (a.t < b.t ? -dir : a.t > b.t ? dir : a.id - b.id)).map(r => r.id), `text, round ${round}`);
+			grid.sortBy('n', dir);
+			const key = v => (v !== v ? Infinity : v);
+			assert.deepEqual(grid.view.map(r => r.id), [...rows].sort((a, b) => (key(a.n) - key(b.n) || 0) * dir || a.id - b.id).map(r => r.id), `numbers, round ${round}`);
+		}
+	}
+	grid.dispose();
+});
+
+test('data grid: rows added while sorted and filtered go where they belong', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(0, 0, 300, 200);
+	grid.columns = [{ title: 'Name', key: 'name' }, { title: 'Size', key: 'size', width: 60 }];
+	grid.rows = Array.from({ length: 500 }, (_, i) => ({ name: `row ${i}`, size: (i * 37) % 101 }));
+	settle();
+	const check = what => {
+		const view = grid.view, expect = grid.rows.filter(r => !grid.filter || `${r.name} ${r.size}`.includes(grid.filter));
+		assert.equal(view.length, expect.length, `${what}: count`);
+		if (grid.sortDirection) for (let i = 1; i < view.length; i++) assert.ok((view[i - 1].size - view[i].size) * grid.sortDirection <= 0, `${what}: order at ${i}`);
+		else assert.deepEqual(view, expect, `${what}: as they come`);
+		assert.equal(grid._body.rowCount, view.length);
+	};
+	grid.addRow({ name: 'row new', size: 50 });
+	check('unsorted');
+	assert.equal(grid.view.at(-1).name, 'row new');
+	grid.sortBy('size');
+	settle();
+	grid.select(grid.getRow(300));
+	const selected = grid.selectedRow, cursorBefore = grid._cursor;
+	for (let i = 0; i < 300; i++) grid.addRow({ name: `late ${i}`, size: (i * 13) % 120 - 5 });
+	settle();
+	check('sorted');
+	assert.equal(grid.getRow(grid._cursor), selected, 'the cursor stays on its row');
+	assert.ok(grid._cursor > cursorBefore);
+	const same = grid.view.filter(r => r.size === 50).map(r => r.name);
+	assert.ok(same.indexOf('row new') > same.indexOf('row 4'), 'after the rows with the same key that were there');
+	grid.sortBy('size', -1);
+	for (let i = 0; i < 50; i++) grid.addRow({ name: `desc ${i}`, size: i * 3 });
+	check('descending');
+	grid.filter = 'late';
+	check('filtered');
+	grid.addRow({ name: 'late one more', size: 7 });
+	grid.addRow({ name: 'not shown', size: 7 });
+	check('filtered, added');
+	assert.equal(grid.rowCount, 301);
+	grid.filter = 'late 1';
+	check('narrowed');
+	grid.filter = null;
+	grid.sortBy('size', 0);
+	check('back to plain');
+	// Many added one by one stay cheap: the view is not rebuilt.
+	const t = performance.now();
+	grid.sortBy('size');
+	for (let i = 0; i < 20000; i++) grid.addRow({ name: 'x', size: i % 977 });
+	check('20,000 more');
+	assert.ok(performance.now() - t < 3000);
+	grid.dispose();
+});
+
+test('data grid: a model stands for rows that are not objects', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(0, 0, 400, 300);
+	grid.multiSelect = true;
+	grid.columns = [{ title: 'Row', key: 'i', width: 120 }, { title: 'Square', key: 'sq' }, { title: 'Twice', get: row => row * 2 }];
+	let asked = 0;
+	grid.setModel({ count: 3e9, value: (row, column) => { asked++; return column.key === 'sq' ? row * row : row; } });
+	settle();
+	assert.equal(grid.rowCount, 3e9);
+	assert.equal(grid.rows, null);
+	assert.ok(asked < 400, `only the cells in view are asked for (${asked})`);
+	assert.equal(grid.cellText(grid.getRow(12), 1), '144');
+	assert.equal(grid.cellText(12, 2), '24');
+	grid.scrollToBottom();
+	settle();
+	assert.equal(grid._body.visibleRange[1], 3e9 - 1, 'the last of three thousand million rows can be reached');
+	assert.equal(grid.controlForRow(3e9 - 1)?.item, 3e9 - 1);
+	grid.focus();
+	press(Key.Home);
+	press(Key.Down);
+	press(Key.Down, [Key.Shift]);
+	assert.deepEqual(grid.selectedRows, [1, 2]);
+	assert.throws(() => grid.addRow({}), /model/);
+	// Sorted and filtered by the grid, over row numbers.
+	const values = Float64Array.from({ length: 5000 }, (_, i) => (i * 7919) % 5000);
+	grid.setModel({ count: values.length, value: (row, column) => (column.key === 'sq' ? values[row] : row) });
+	grid.sortBy('sq');
+	assert.deepEqual([grid.getRow(0), grid.getRow(1), values[grid.getRow(4999)]], [0, values.indexOf(1), 4999]);
+	grid.filter = row => values[row] < 10;
+	assert.equal(grid.rowCount, 10);
+	assert.deepEqual(grid.view.map(r => values[r]), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+	grid.filter = null;
+	grid.sortBy('sq', 0);
+	// Or by the model itself.
+	const calls = [];
+	const model = { count: 100, value: row => row, sort: (column, dir) => calls.push(['sort', column?.key ?? null, dir]), filter: f => { calls.push(['filter', f]); model.count = f ? 7 : 100; } };
+	grid.setModel(model);
+	grid.sortBy('i', -1);
+	grid.filter = 'x';
+	assert.deepEqual(calls, [['sort', 'i', -1], ['filter', 'x']]);
+	assert.equal(grid.rowCount, 7);
+	assert.deepEqual(grid.view, [0, 1, 2, 3, 4, 5, 6], 'the model has put its rows in order: the grid shows them as they come');
+	grid.dispose();
+});
+
+test('data grid: a filter over many rows is worked through a slice per frame', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(0, 0, 400, 300);
+	grid.columns = [{ title: 'Name', key: 'name' }];
+	grid.rows = Array.from({ length: 300000 }, (_, i) => ({ name: `item ${i}` }));
+	grid.asyncFilterRows = 1000;
+	grid.filterBudget = 0.5;
+	settle();
+	let done = 0;
+	grid.onFilterDone.add((_g, { count }) => { done = count; });
+	grid.filter = 'item 2999';
+	frame();
+	assert.ok(grid.filtering, 'still going after one frame');
+	const shown = grid._body.rowCount;
+	assert.ok(shown < 111, 'what has been found so far shows');
+	let frames = 0;
+	while (grid.filtering && frames++ < 100000) frame();
+	assert.ok(frames > 2, `it took several frames (${frames})`);
+	assert.equal(done, 111);
+	assert.equal(grid.rowCount, 111);
+	assert.deepEqual(grid.view.slice(0, 3).map(r => r.name), ['item 2999', 'item 29990', 'item 29991']);
+	// Asking for the view finishes a filter there and then.
+	grid.filter = 'item 1234';
+	assert.equal(grid.rowCount, 111);
+	assert.ok(!grid.filtering);
+	// A longer text starts from what the shorter one matched.
+	let looked = 0;
+	grid.columns = [{ title: 'Name', get: row => { looked++; return row.name; } }];
+	grid.filter = 'item 77';
+	assert.equal(grid.rowCount, 1111);
+	looked = 0;
+	grid.filter = 'item 777';
+	assert.equal(grid.rowCount, 111);
+	assert.ok(looked >= 1111 && looked <= 1111 + 200, `only the rows that matched before are looked at (${looked})`);
+	// A text that is not a longer form of the last one goes through all of them again.
+	looked = 0;
+	grid.filter = 'item 88';
+	assert.equal(grid.rowCount, 1111);
+	assert.ok(looked >= 300000);
+	// A new filter replaces one that is running; sorted, the old view stays until the new one is whole.
+	grid.filter = null;
+	grid.sortBy(0, -1);
+	settle();
+	grid.filter = 'item 5';
+	frame();
+	assert.ok(grid.filtering);
+	assert.equal(grid._body.rowCount, 300000, 'sorted: the view waits for the whole result');
+	grid.filter = 'item 6';
+	while (grid.filtering) frame();
+	assert.equal(grid._body.rowCount, 11111);
+	assert.equal(grid.view[0].name, 'item 69999');
+	grid.dispose();
+});
+
+test('data grid: only the columns in view are drawn, and cell text is worked out once per row', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(0, 0, 400, 300);
+	const formatted = new Map();
+	grid.columns = Array.from({ length: 500 }, (_, c) => ({ title: `C${c}`, width: 80, get: row => row * 1000 + c, format: v => { formatted.set(v, (formatted.get(v) ?? 0) + 1); return String(v); } }));
+	grid.setModel({ count: 1000 });
+	settle();
+	const columns = new Set([...formatted.keys()].map(v => v % 1000));
+	assert.ok(columns.size <= 6, `columns asked for: ${[...columns].join()}`);
+	assert.ok([...formatted.values()].every(n => n === 1), 'each cell formatted once');
+	// Drawing again, with nothing changed, asks for nothing.
+	const before = formatted.size;
+	grid.redraw();
+	for (const row of grid._body.visibleRows) row.redraw();
+	settle();
+	assert.equal(formatted.size, before);
+	assert.ok([...formatted.values()].every(n => n === 1));
+	// Scrolling sideways brings other columns in.
+	grid._body.scrollX = 80 * 300;
+	settle();
+	assert.ok([...formatted.keys()].some(v => v % 1000 === 301));
+	assert.ok(![...formatted.keys()].some(v => v % 1000 === 150));
+	// A row that changed is asked for again.
+	formatted.clear();
+	grid.refreshRow(grid._body.visibleRows[0].item);
+	settle();
+	assert.ok(formatted.size > 0 && formatted.size <= 7);
+	grid.dispose();
+});
