@@ -2179,3 +2179,207 @@ test('command palette: finds a command by a few letters and runs it', () => {
 	assert.ok(performance.now() - t < 1500);
 	palette.dispose();
 });
+
+test('tree grid: a tree with columns that resize and sort', () => {
+	const grid = new G.TreeGrid(canvas);
+	grid.setBounds(0, 0, 500, 300);
+	const node = (name, ms, calls = []) => ({ name, ms, calls });
+	const profile = node('root', 0, [
+		node('render', 9.5, [node('shadows', 2.1), node('opaque', 5.4, [node('draw', 5)]), node('post', 1.5)]),
+		node('update', 3.2, [node('physics', 2), node('animation', 1.1)]),
+		node('audio', 0.4),
+	]);
+	const formatted = [];
+	grid.columns = [{ title: 'Name', key: 'name' }, { title: 'ms', key: 'ms', width: 80, align: 'right', format: v => { formatted.push(v); return v.toFixed(1); } }];
+	grid.setModel(profile, { children: n => n.calls });
+	settle();
+	const names = () => Array.from({ length: grid.rowCount }, (_, i) => `${'  '.repeat(grid.entryAt(i).depth)}${grid.nodeAt(i).name}`);
+	assert.deepEqual(names(), ['render', 'update', 'audio']);
+	assert.deepEqual([grid.columns[0].w, grid.columns[1].w], [grid.tree.viewSize[0] - 80, 80]);
+	assert.deepEqual(formatted.sort(), [0.4, 3.2, 9.5], 'each cell in view formatted once');
+	grid.expand(profile.calls[0]);
+	settle();
+	assert.deepEqual(names(), ['render', '  shadows', '  opaque', '  post', 'update', 'audio']);
+	// Sorting orders the children of every node.
+	const header = grid._header.children[1];
+	canvas.inputMouseMoved(...centre(header), 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	settle();
+	assert.deepEqual([grid.sortColumn.title, grid.sortDirection], ['ms', 1]);
+	assert.deepEqual(names(), ['audio', 'update', 'render', '  post', '  shadows', '  opaque']);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	settle();
+	assert.deepEqual(names(), ['render', '  opaque', '  shadows', '  post', 'update', 'audio']);
+	grid.expandAll();
+	settle();
+	assert.deepEqual(names(), ['render', '  opaque', '    draw', '  shadows', '  post', 'update', '  physics', '  animation', 'audio']);
+	grid.sortBy('name');
+	assert.deepEqual(names(), ['audio', 'render', '  opaque', '    draw', '  post', '  shadows', 'update', '  animation', '  physics']);
+	grid.sortBy(0, 0);
+	assert.deepEqual(names()[0], 'render');
+	// The keyboard works as in a tree; events come from the grid.
+	const seen = [];
+	grid.onSelect.add((g, { node }) => seen.push([g === grid, node?.name]));
+	grid.onCollapse.add((_g, { node }) => seen.push(['collapse', node.name]));
+	grid.focus();
+	press(Key.Home);
+	press(Key.Left);
+	settle();
+	assert.deepEqual(seen, [[true, 'render'], ['collapse', 'render']]);
+	assert.equal(grid.selectedNode, profile.calls[0]);
+	assert.equal(grid.rowCount, 5);
+	// Dragging a header edge resizes; the first column's text starts after the indent.
+	const edge = grid._header.children[0], p = edge.localPosToCanvas(edge.width - 2, 5), before = grid.columns[1].w;
+	grid.setColumnWidth(0, 200);
+	settle();
+	const p2 = grid._header.children[0].localPosToCanvas(198, 5);
+	drag(p2.x, p2.y, 60, 0);
+	settle();
+	assert.equal(grid.columns[0].w, 260);
+	assert.equal(grid.columns[1].w, before);
+	assert.ok(p.x > 0);
+	const row = grid.tree.visibleRows.find(r => r.entry.node.name === 'physics');
+	assert.equal(row.textX, 4 + 16 + 16 + 3);
+	// The default model: nodes with text, other columns from their userData.
+	const plain = new G.TreeGrid(canvas);
+	plain.setBounds(0, 300, 300, 100);
+	plain.columns = [{ title: 'Name' }, { title: 'Size', key: 'size', width: 60 }];
+	const folder = plain.root.add('assets', { size: 12 });
+	folder.add('mesh.glb', { size: 7 });
+	plain.expandAll();
+	settle();
+	assert.deepEqual([plain.columns[0].text(folder, 0), plain.columns[1].text(folder.children[0], 1)], ['assets', '7']);
+	assert.equal(plain.rowCount, 2);
+	grid.dispose();
+	plain.dispose();
+});
+
+test('buffer view: a hex dump of any size, with selection and an inspector', () => {
+	const view = new G.BufferView(canvas);
+	view.setBounds(0, 0, 700, 300);
+	const bytes = new Uint8Array(64 * 1048576);
+	for (let i = 0; i < 4096; i++) bytes[i] = i & 255;
+	new DataView(bytes.buffer).setFloat32(16, 1.5, true);
+	view.data = bytes;
+	settle();
+	assert.equal(view.rowCount, 4 * 1048576);
+	assert.ok(view._list._pool.length < 40, 'only the rows in view exist');
+	assert.equal(view.data.buffer, bytes.buffer, 'the data is not copied');
+	// The inspector reads the bytes at the cursor as every type.
+	view.goTo(16);
+	assert.deepEqual(view.selection, [16, 17]);
+	assert.equal(view.inspect().f32, 1.5);
+	assert.equal(view.inspect(1).u16, 0x0201);
+	view.littleEndian = false;
+	assert.equal(view.inspect(1).u16, 0x0102);
+	view.littleEndian = true;
+	assert.deepEqual(Object.keys(view.inspect(bytes.length - 2)), ['u8', 'i8', 'u16', 'i16', 'f16'], 'only the types that fit');
+	assert.match(view._inspector.text, /^0x00000010 {3}u8 0 {3}i8 0 .*f32 1\.5/);
+	// The keyboard moves by bytes and rows; Shift extends.
+	view.focus();
+	press(Key.Right);
+	press(Key.Down);
+	assert.equal(view.caret, 33);
+	press(Key.Right, [Key.Shift]);
+	press(Key.Down, [Key.Shift]);
+	assert.deepEqual(view.selection, [33, 51]);
+	assert.equal(view.selectedHex.split(' ').length, 18);
+	assert.equal(view.selectedHex.slice(0, 8), '21 22 23');
+	press(Key.End);
+	assert.equal(view.caret, 63);
+	press(Key.Home);
+	assert.equal(view.caret, 48);
+	press(Key.End, [Key.Control]);
+	settle();
+	assert.equal(view.caret, bytes.length - 1);
+	assert.equal(view._list.visibleRange[1], view.rowCount - 1, 'the end of 64 MB is a key away');
+	// Clicking a byte selects it, in the hex column or the ASCII column; dragging selects a range.
+	press(Key.Home, [Key.Control]);
+	settle();
+	const m = view._metrics, row = view._list.rowFor(2), at = (x, y = 5) => { const p = row.localPosToCanvas(x, y); return [p.x, p.y]; };
+	canvas.inputMouseMoved(...at(m.hexX + 5 * m.pitch + 2), 0, 0);
+	canvas.inputMouseButton(0, true);
+	assert.equal(view.caret, 32 + 5);
+	canvas.inputMouseMoved(...at(m.hexX + 9 * m.pitch + m.gap + 2, 5 + view._list.rowHeight), 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.deepEqual(view.selection, [37, 48 + 10]);
+	canvas.inputMouseMoved(...at(m.asciiX + 3 * m.asciiPitch + 1), 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	assert.deepEqual(view.selection, [35, 36]);
+	let copied = null;
+	const set = G.Platform.setClipboardText;
+	G.Platform.setClipboardText = t => { copied = t; };
+	view.select(0, 4);
+	view.copy();
+	G.Platform.setClipboardText = set;
+	assert.equal(copied, '00 01 02 03');
+	// Drawing asks the renderer for the bytes that show and no others.
+	const drawn = [];
+	const r = canvas.skin.renderer, renderText = r.renderText;
+	r.renderText = (font, x, y, text) => { drawn.push(text); };
+	view.refresh();
+	settle();
+	r.renderText = renderText;
+	const offsets = drawn.filter(t => t.length === 8);
+	assert.equal(offsets.length, view._list.visibleRange[1] + 1, 'a row per line in view');
+	assert.ok(offsets.includes('00000020') && !offsets.includes('00000200') && drawn.length < 40 * 34, `${drawn.length} strings drawn`);
+	// Other forms of data.
+	view.data = new Float32Array([1, 2, 3]).buffer;
+	assert.equal(view.byteLength, 12);
+	view.data = new Uint16Array(new ArrayBuffer(64), 8, 4);
+	assert.equal(view.byteLength, 8);
+	assert.throws(() => { view.data = [1, 2, 3]; }, TypeError);
+	view.data = null;
+	settle();
+	assert.equal(view.rowCount, 0);
+	assert.equal(view._inspector.text, 'No data');
+	view.dispose();
+});
+
+test('buffer view: given fields, the buffer shows as a table', () => {
+	const view = new G.BufferView(canvas);
+	view.setBounds(0, 0, 700, 300);
+	// Three vertices: position (3 × f32), uv (2 × f16), colour (4 × u8), 20 bytes each.
+	const buffer = new ArrayBuffer(8 + 3 * 20), dv = new DataView(buffer);
+	const half = v => { const f = new Float32Array([v]), u = new Uint32Array(f.buffer)[0]; return v === 0 ? 0 : ((u >> 16) & 0x8000) | ((((u >> 23) & 0xff) - 112) << 10) | ((u >> 13) & 0x3ff); };
+	for (let v = 0; v < 3; v++) {
+		const o = 8 + v * 20;
+		dv.setFloat32(o, v + 0.5, true); dv.setFloat32(o + 4, -v, true); dv.setFloat32(o + 8, 1e-3, true);
+		dv.setUint16(o + 12, half(0.25 * v), true); dv.setUint16(o + 14, half(1), true);
+		dv.setUint8(o + 16, 255); dv.setUint8(o + 17, 128); dv.setUint8(o + 18, v); dv.setUint8(o + 19, 255);
+	}
+	view.data = buffer;
+	view.offset = 8;
+	view.fields = [{ name: 'position', type: 'f32', count: 3 }, { name: 'uv', type: 'f16', count: 2 }, { name: 'color', type: 'u8', count: 4, hex: true }];
+	settle();
+	assert.equal(view.stride, 20);
+	assert.equal(view.rowCount, 3);
+	const drawn = [];
+	const r = canvas.skin.renderer, renderText = r.renderText;
+	r.renderText = (font, x, y, text) => { drawn.push(text); };
+	view.refresh();
+	view._header.redraw();
+	settle();
+	r.renderText = renderText;
+	for (const text of ['position.x', '.y', '.z', 'uv.x', 'color.x', '.w', '00000008', '0000001c', '0.5', '1.5', '2.5', '-1.0', '0.001', '0.25', '1.0', '0xff', '0x80', '0x02']) assert.ok(drawn.includes(text), `"${text}" is drawn`);
+	// A click selects a component; the keyboard steps by components and elements.
+	view.goTo(8 + 20 + 4);
+	assert.deepEqual(view.selection, [32, 36], 'the y of the second vertex');
+	view.focus();
+	press(Key.Right);
+	assert.deepEqual(view.selection, [36, 40]);
+	press(Key.Right);
+	assert.deepEqual(view.selection, [40, 42], 'the first half of uv');
+	press(Key.Down);
+	assert.deepEqual(view.selection, [60, 62]);
+	press(Key.Left, [Key.Shift]);
+	assert.deepEqual(view.selection, [56, 62]);
+	// A stride wider than the fields skips padding; back to hex.
+	view.stride = 24;
+	assert.equal(view.rowCount, 2);
+	view.fields = null;
+	settle();
+	assert.equal(view.rowCount, Math.ceil(68 / 16));
+	assert.throws(() => { view.fields = [{ name: 'x', type: 'vec3' }]; }, /no type/);
+	view.dispose();
+});

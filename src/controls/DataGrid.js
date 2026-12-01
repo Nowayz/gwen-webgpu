@@ -89,7 +89,7 @@ const markDigits = d => {
  * several times faster than calling a collator for every comparison. Plain
  * ASCII, which is most data, skips the Unicode work.
  */
-function sortKey(v) {
+export function sortKey(v) {
 	if (typeof v === 'number') return v;
 	if (v == null) return '';
 	let s = typeof v === 'string' ? v : String(v);
@@ -98,7 +98,7 @@ function sortKey(v) {
 	return DIGIT.test(s) ? s.replace(/\d+/g, markDigits) : s;
 }
 
-function keyCompare(a, b) {
+export function keyCompare(a, b) {
 	if (typeof a === 'number') return typeof b === 'number' ? a - b : -1;
 	if (typeof b === 'number') return 1;
 	return a < b ? -1 : a > b ? 1 : 0;
@@ -224,6 +224,67 @@ function reverseStable(order, same) {
 	}
 }
 
+/**
+ * @internal Places `columns` side by side in a view `view` pixels wide: fixed widths first, the
+ * rest shared between the columns without one. Returns whether any moved, and their width in all.
+ * @returns {[boolean, number]}
+ */
+export function placeColumns(columns, view) {
+	let fixed = 0, auto = 0, moved = false;
+	for (const c of columns) if (c.width > 0) fixed += c.width; else auto++;
+	const share = auto ? Math.max(0, (view - fixed) / auto) : 0;
+	let x = 0;
+	for (const c of columns) {
+		const cx = Math.round(x);
+		const w = c.width > 0 ? c.width : Math.max(c.minWidth, share);
+		x += w;
+		const cw = Math.round(x) - cx;
+		if (c.x !== cx || c.w !== cw) moved = true;
+		c.x = cx;
+		c.w = cw;
+	}
+	return [moved, Math.round(x)];
+}
+
+/**
+ * @internal Draws the text of the cells of one row: of the columns that show, which are found
+ * by bisection, so a thousand columns cost what the dozen in view cost. The text of a cell is
+ * fetched, formatted and fitted to its column once and kept in `row._cells` for as long as the
+ * caller leaves it there. `inset` is room kept free at the left of the first column (a tree
+ * draws its indent and expander there).
+ */
+export function drawCells(skin, row, columns, item, font, color, inset = 0) {
+	const r = skin.renderer, h = row.height, n = columns.length, cells = row._cells;
+	const y = Math.round((h - r.measureText(font, 'Mg').y) / 2);
+	const hosted = item?._contents;
+	// The clip rectangle in the row's own coordinates.
+	const left = r.clipX - r.offsetX, right = left + r.clipW;
+	let first = 0;
+	for (let lo = 0, hi = n; ; ) {
+		if (lo >= hi) { first = lo; break; }
+		const mid = (lo + hi) >> 1;
+		if (columns[mid].x + columns[mid].w <= left) lo = mid + 1; else hi = mid;
+	}
+	r.setDrawColor(color);
+	let i = first;
+	for (; i < n; i++) {
+		const column = columns[i];
+		if (column.x >= right) break;
+		const lead = i === 0 ? inset : 0, avail = column.w - CELL_PADDING * 2 - lead;
+		if (hosted?.[i] || avail <= 0) continue;
+		const cell = (cells[i] ??= fitText(r, font, column.text(item, i), avail));
+		if (!cell[0]) continue;
+		let x = column.x + CELL_PADDING + lead;
+		if (column.align === 'right') x += avail - cell[1];
+		else if (column.align === 'center') x += Math.round((avail - cell[1]) / 2);
+		r.pushClip();
+		r.clipTo(column.x, 0, column.w, h);
+		r.renderText(font, x, y, cell[0]);
+		r.popClip();
+	}
+	if (first > 0 || i < n) r.noteClipped((first > 0 ? 1 : 0) | (i < n ? 4 : 0));
+}
+
 /** One visible line of a grid; rows are pooled and re-bound as the grid scrolls. */
 class GridRow extends Base {
 	constructor(grid, parent) {
@@ -303,7 +364,7 @@ class GridBody extends VirtualList {
 }
 
 /** One column title; click to sort, drag its right edge to resize, double-click the edge to fit. */
-class ColumnHeader extends Label {
+export class ColumnHeader extends Label {
 	constructor(header, column) {
 		super(header);
 		this._grid = header._grid;
@@ -371,7 +432,7 @@ class ColumnHeader extends Label {
 	}
 }
 
-class GridHeader extends Base {
+export class GridHeader extends Base {
 	constructor(grid) {
 		super(grid);
 		this._grid = grid;
@@ -1122,75 +1183,26 @@ export class DataGrid extends Base {
 
 	/** Positions the columns: fixed widths first, then the rest shared between the auto columns. */
 	#resolveColumns() {
-		const columns = this._columns, view = Math.max(0, this._body.viewSize[0]);
-		let fixed = 0, auto = 0, moved = false;
-		for (const c of columns) if (c.width > 0) fixed += c.width; else auto++;
-		const share = auto ? Math.max(0, (view - fixed) / auto) : 0;
-		let x = 0;
-		for (const c of columns) {
-			const cx = Math.round(x);
-			const w = c.width > 0 ? c.width : Math.max(c.minWidth, share);
-			x += w;
-			const cw = Math.round(x) - cx;
-			if (c.x !== cx || c.w !== cw) moved = true;
-			c.x = cx;
-			c.w = cw;
-		}
+		const view = Math.max(0, this._body.viewSize[0]), [moved, total] = placeColumns(this._columns, view);
 		// Text fitted to the old widths is no longer the text to draw.
 		if (moved) {
 			this._cellRevision++;
 			for (const row of this._body.visibleRows) row.redraw();
 		}
-		const total = Math.round(x);
 		this._body.contentWidth = total > view ? total : 0;
 	}
 
-	/**
-	 * @internal Draws the text of the cells of one row: of the columns that show, which are
-	 * found by bisection, so a thousand columns cost what the dozen in view cost. The text of
-	 * a cell is fetched, formatted and fitted to its column once per row and kept while the
-	 * row shows the same item.
-	 */
+	/** @internal Draws the text of the cells of one row (see drawCells). */
 	_renderCells(skin, row) {
 		const item = row.item;
 		if (item == null) return;
-		const r = skin.renderer, font = this.font ?? skin.defaultFont, h = row.height, columns = this._columns, n = columns.length;
-		const color = row.selected ? skin.colors.selectionText : this.textColor ?? skin.colors.label.default;
-		const lineHeight = r.measureText(font, 'Mg').y;
-		const y = Math.round((h - lineHeight) / 2);
-		const hosted = item._contents;
+		const font = this.font ?? skin.defaultFont;
 		if (row._cellsFor !== this._cellRevision || row._cellsFont !== font) {
 			row._cells.length = 0;
 			row._cellsFor = this._cellRevision;
 			row._cellsFont = font;
 		}
-		const cells = row._cells;
-		// The clip rectangle in the row's own coordinates.
-		const left = r.clipX - r.offsetX, right = left + r.clipW;
-		let first = 0;
-		for (let lo = 0, hi = n; ; ) {
-			if (lo >= hi) { first = lo; break; }
-			const mid = (lo + hi) >> 1;
-			if (columns[mid].x + columns[mid].w <= left) lo = mid + 1; else hi = mid;
-		}
-		r.setDrawColor(color);
-		let i = first;
-		for (; i < n; i++) {
-			const column = columns[i];
-			if (column.x >= right) break;
-			if (hosted?.[i] || column.w <= CELL_PADDING * 2) continue;
-			const avail = column.w - CELL_PADDING * 2;
-			const cell = (cells[i] ??= fitText(r, font, column.text(item, i), avail));
-			if (!cell[0]) continue;
-			let x = column.x + CELL_PADDING;
-			if (column.align === 'right') x += avail - cell[1];
-			else if (column.align === 'center') x += Math.round((avail - cell[1]) / 2);
-			r.pushClip();
-			r.clipTo(column.x, 0, column.w, h);
-			r.renderText(font, x, y, cell[0]);
-			r.popClip();
-		}
-		if (first > 0 || i < n) r.noteClipped((first > 0 ? 1 : 0) | (i < n ? 4 : 0));
+		drawCells(skin, row, this._columns, item, font, row.selected ? skin.colors.selectionText : this.textColor ?? skin.colors.label.default);
 	}
 }
 
