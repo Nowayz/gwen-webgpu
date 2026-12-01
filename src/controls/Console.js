@@ -83,6 +83,8 @@ class ConsoleList extends VirtualList {
 		this.tabable = true;
 		this.frame = 1;
 		this.setScroll(true, true);
+		// The newest lines stay in view until the user scrolls away from them.
+		this.followEnd = true;
 	}
 	createRow() { return new ConsoleRow(this); }
 	bindRow(row, index) {
@@ -95,11 +97,6 @@ class ConsoleList extends VirtualList {
 		const c = this._console, font = c.font ?? skin.defaultFont;
 		this.rowHeight = Math.ceil(skin.renderer.measureText(font, 'Mg').y) + 4;
 		super.layout(skin);
-		// Keep showing the newest lines while the user has not scrolled away from them.
-		if (c._follow) {
-			this.scrollY = this.scrollRange[1];
-			super.layout(skin);
-		}
 	}
 
 	onKeyUp(down) { return down ? this._console._move(-1) : true; }
@@ -151,7 +148,6 @@ export class Console extends Base {
 		this._selection = new Set();
 		this._cursor = -1;
 		this._anchor = -1;
-		this._follow = true;
 		this._counts = { error: 0, warn: 0, info: 0, debug: 0 };
 		this._countsShown = '';
 		this.onEntryActivated = new Event();
@@ -199,9 +195,6 @@ export class Console extends Base {
 	log(text, level = 'info') {
 		if (!LEVELS.includes(level)) level = 'info';
 		text = String(text ?? '');
-		// Follow new messages only while the newest ones are in view.
-		const list = this._list;
-		this._follow = list.scrollY >= list.scrollRange[1] - 1;
 		const last = this._entries.at(-1);
 		this._counts[level]++;
 		if (this.collapseRepeats && last && last.text === text && last.level === level) {
@@ -260,7 +253,6 @@ export class Console extends Base {
 		this._selection.clear();
 		this._cursor = this._anchor = -1;
 		for (const level of LEVELS) this._counts[level] = 0;
-		this._follow = true;
 		this._list.rowCount = 0;
 		this._list.refresh();
 		this.#updateCounts();

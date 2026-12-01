@@ -33,6 +33,12 @@ export class ScrollControl extends Base {
 		 * it is given (text, a LayoutFlow) and scrolls up and down only. Use with setScroll(false, true).
 		 */
 		this.fitWidth = false;
+		/**
+		 * Stay at the bottom as the content grows, for as long as the bottom is where the user
+		 * left it: a log that shows its newest lines until someone scrolls up to read, and
+		 * again once they scroll back down.
+		 */
+		this.followEnd = false;
 		this.mouseInputEnabled = false;
 		// The content changed since the bars were worked out (see #sync).
 		this._stale = true;
@@ -297,20 +303,22 @@ export class ScrollControl extends Base {
 		const scrollsH = canH && !hbar.hidden, scrollsV = canV && !vbar.hidden;
 		const rangeX = this._rangeX = scrollsH ? Math.max(0, fullW - W + barW) : 0;
 		const rangeY = this._rangeY = scrollsV ? Math.max(0, fullH - H + barH) : 0;
-		this.#anchor(hbar, this._anchorX, rangeX);
-		this.#anchor(vbar, this._anchorY, rangeY);
+		this.#anchor(hbar, this._anchorX, rangeX, false);
+		this.#anchor(vbar, this._anchorY, rangeY, this.followEnd);
 		const panX = scrollsH ? Math.max(0, inner.width - W + barW) : 0, panY = scrollsV ? Math.max(0, inner.height - H + barH) : 0;
 		inner.setPos(f - Math.round(panX * hbar.scrolledAmount), f - Math.round(panY * vbar.scrolledAmount));
 	}
 
 	/** Keeps the scroll position, in pixels, across a change of the scrollable range. */
-	#anchor(bar, anchor, range) {
+	#anchor(bar, anchor, range, follow) {
 		const moved = bar.scrolledAmount !== anchor.amount;
 		if (moved) {
 			// Scrolled since the last update: that is the position to keep from now on.
 			anchor.px = bar.scrolledAmount * (anchor.range > 0 ? anchor.range : range);
 			anchor.end = false;
 		}
+		// At the end of what there was (or nothing to scroll yet): the end is what to keep.
+		if (follow && anchor.px >= anchor.range - 1) anchor.end = true;
 		if (range !== anchor.range && range > 0 && (anchor.range > 0 || !moved)) {
 			// The wanted position is kept even while it is out of range, so that content
 			// which shrinks and grows back during one layout ends up where it was.

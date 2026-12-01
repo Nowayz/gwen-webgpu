@@ -42,6 +42,12 @@ const ATLAS_MAX_ITEM = 1024;
 const ATLAS_SPARE_PAGES = 2;
 const MAX_RUNS_PER_FONT = 512;
 const SUBPIXEL_BINS = 3;
+// Shaped strings kept per font, in two generations: when the young one is full it becomes the
+// old one and the old one is dropped, so what is still being drawn survives and the rest goes.
+const SHAPE_CACHE_ENTRIES = 4096;
+const SHAPE_CACHE_CHARS = 600000;
+// Strips of the atlas being filled with new glyphs before they are uploaded together.
+const STAGES = 3;
 const CACHE_FORMAT = 'rgba8unorm';
 const MAIN = 'main';
 
@@ -215,7 +221,7 @@ class AtlasPage {
 				return null;
 			}
 		}
-		const spot = { x: best.x + 1, y: best.y + 1 };
+		const spot = { x: best.x + 1, y: best.y + 1, shelfY: best.y, shelfH: best.h };
 		best.x += pw;
 		return spot;
 	}
@@ -238,10 +244,20 @@ class FontData {
 		this.css = css;
 		this.ascent = ascent;
 		this.height = ascent + descent;
-		/** @type {Map<number, object>} code point × subpixel bin → glyph */
+		/** @type {Map<number, object>} code point → glyph (its bitmaps at other subpixel offsets hang off it) */
 		this.glyphs = new Map();
+		/** The same for ASCII, which is most text, without the hashing. */
+		this.ascii = new Array(128).fill(null);
 		/** @type {Map<number, number>} pair → kerning adjustment in device pixels */
 		this.kerning = new Map();
+		/** Kerning of ASCII pairs; NaN where not measured yet. */
+		this.asciiKerning = new Float32Array(128 * 128).fill(NaN);
+		/** Widest glyph box so far: how far from its pen position a glyph can reach. */
+		this.reach = 0;
+		/** @type {Map<string, object>} strings laid out glyph by glyph (see #shape) */
+		this.shapes = new Map();
+		this.oldShapes = new Map();
+		this.shapeChars = 0;
 		/** @type {Map<string, object>} whole shaped strings, for scripts that cannot be drawn glyph by glyph */
 		this.runs = new Map();
 	}
@@ -572,6 +588,7 @@ export class WebGPURenderer extends Renderer {
 	 */
 	#resetAtlas() {
 		this.#resetPending = false;
+		this.#stages.length = 0;
 		for (const page of this.#pages) page.texture.destroy();
 		this.#fonts.clear();
 		this.#fontGeneration++;
@@ -597,7 +614,8 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	/** Copies `source` (anything copyExternalImageToTexture accepts) into the atlas. */
-	#atlasRegion(source, w, h) {
+	/** Room for w×h in the atlas: the page and where on it. */
+	#allocSpot(w, h) {
 		let page, spot;
 		for (page of this.#pages) if ((spot = page.alloc(w, h))) break;
 		if (!spot) {
@@ -607,6 +625,11 @@ export class WebGPURenderer extends Renderer {
 			// Too many pages means stale glyphs are piling up; rebuild before the next frame.
 			if (this.#pages.length > this.#pageLimit) this.#resetPending = true;
 		}
+		return [page, spot];
+	}
+
+	#atlasRegion(source, w, h) {
+		const [page, spot] = this.#allocSpot(w, h);
 		this.device.queue.copyExternalImageToTexture(
 			{ source },
 			{ texture: page.texture, origin: [spot.x, spot.y], premultipliedAlpha: true },
@@ -614,6 +637,53 @@ export class WebGPURenderer extends Renderer {
 		);
 		const s = page.size;
 		return new Region(page.bindGroup, spot.x / s, spot.y / s, (spot.x + w) / s, (spot.y + h) / s, 1 / s, 1 / s);
+	}
+
+	// New glyphs are not uploaded one by one. The atlas fills in shelves, so the glyphs that
+	// first appear together land side by side: they are drawn into a canvas that stands for
+	// the shelf, and the part of it that changed goes to the GPU in one copy before the frame
+	// is drawn. A screen of unseen text costs a handful of uploads instead of hundreds.
+	#stages = [];
+	#stageClock = 0;
+
+	/** The canvas standing for the shelf that `spot` is on, flushing another shelf's if need be. */
+	#stageFor(page, spot) {
+		const stages = this.#stages;
+		let stage = stages.find(s => s.page === page && s.y === spot.shelfY);
+		if (!stage) {
+			if (stages.length < STAGES) {
+				const canvas = new OffscreenCanvas(ATLAS_SIZE, spot.shelfH);
+				stages.push((stage = { canvas, ctx: canvas.getContext('2d'), page: null, y: 0, x0: Infinity, x1: -Infinity, font: '', used: 0 }));
+			} else {
+				stage = stages.reduce((a, b) => (a.used <= b.used ? a : b));
+				this.#flushStage(stage);
+			}
+			if (stage.canvas.height !== spot.shelfH) stage.canvas.height = spot.shelfH;   // also clears it and resets the context
+			else stage.ctx.clearRect(0, 0, ATLAS_SIZE, spot.shelfH);
+			stage.page = page;
+			stage.y = spot.shelfY;
+			stage.font = '';
+			stage.ctx.fillStyle = '#fff';
+			stage.ctx.textBaseline = 'alphabetic';
+		}
+		stage.used = ++this.#stageClock;
+		return stage;
+	}
+
+	#flushStage(stage) {
+		if (stage.x1 > stage.x0 && stage.page) {
+			this.device.queue.copyExternalImageToTexture(
+				{ source: stage.canvas, origin: [stage.x0, 0] },
+				{ texture: stage.page.texture, origin: [stage.x0, stage.y], premultipliedAlpha: true },
+				[stage.x1 - stage.x0, stage.canvas.height],
+			);
+		}
+		stage.x0 = Infinity;
+		stage.x1 = -Infinity;
+	}
+
+	#flushStages() {
+		for (const stage of this.#stages) if (stage.x1 > stage.x0) this.#flushStage(stage);
 	}
 
 	#ownRegion(source, w, h) {
@@ -945,6 +1015,7 @@ export class WebGPURenderer extends Renderer {
 			device.queue.writeBuffer(this.#gpuBuffer, 0, this.#cur.f32.buffer, 0, bytes);
 		}
 
+		this.#flushStages();
 		const encoder = out.encoder ?? device.createCommandEncoder({ label: 'gwen' });
 		const timer = !out.encoder && this.gpuTimer?.device === device ? this.gpuTimer : null;
 		let drawCalls = 0;
@@ -1218,23 +1289,16 @@ export class WebGPURenderer extends Renderer {
 		return this.#scratchCtx;
 	}
 
-	/** Advance and bounds of a code point (bin 0) and, on demand, its bitmap at subpixel offset `bin`/3. */
-	#glyph(fd, codePoint, bin = 0) {
-		const key = codePoint * SUBPIXEL_BINS + bin;
-		let g = fd.glyphs.get(key);
+	/** Advance and bounds of a code point, with its bitmap for a whole-pixel position. */
+	#glyph(fd, codePoint) {
+		let g = codePoint < 128 ? fd.ascii[codePoint] : fd.glyphs.get(codePoint);
 		if (g) return g;
-		if (bin > 0) {
-			const base = this.#glyph(fd, codePoint, 0);
-			g = base.region ? { ...base, region: this.#rasterise(fd, String.fromCodePoint(codePoint), base.left + bin / SUBPIXEL_BINS, base.w, base.h) } : base;
-			fd.glyphs.set(key, g);
-			return g;
-		}
 		const ctx = this.#context2d();
 		ctx.font = fd.css;
 		if (codePoint === 10 || codePoint === 13) {
-			g = { advance: 0, region: null };
+			g = { advance: 0, region: null, left: 0, w: 0, h: 0, cp: codePoint, bins: null };
 		} else if (codePoint === 9) {
-			g = { advance: ctx.measureText(' ').width * 4, region: null };
+			g = { advance: ctx.measureText(' ').width * 4, region: null, left: 0, w: 0, h: 0, cp: codePoint, bins: null };
 		} else {
 			const ch = String.fromCodePoint(codePoint);
 			const m = ctx.measureText(ch);
@@ -1243,43 +1307,50 @@ export class WebGPURenderer extends Renderer {
 			const right = Math.ceil(Math.max(0, m.actualBoundingBoxRight)) + 2;
 			const w = left + right, h = fd.height + 2;
 			const blank = m.actualBoundingBoxRight + m.actualBoundingBoxLeft <= 0;
-			g = { advance: m.width, region: blank ? null : this.#rasterise(fd, ch, left, w, h), left, w, h };
+			g = { advance: m.width, region: blank ? null : this.#rasterise(fd, ch, left, w, h), left, w, h, cp: codePoint, bins: null };
+			if (w > fd.reach) fd.reach = w;
 		}
-		fd.glyphs.set(key, g);
+		if (codePoint < 128) fd.ascii[codePoint] = g; else fd.glyphs.set(codePoint, g);
 		return g;
+	}
+
+	/** The glyph's bitmap drawn `bin`/3 of a pixel to the right, made when first needed. */
+	#glyphBin(fd, g, bin) {
+		const bins = (g.bins ??= [g, null, null]);
+		return (bins[bin] ??= { region: this.#rasterise(fd, String.fromCodePoint(g.cp), g.left + bin / SUBPIXEL_BINS, g.w, g.h) });
 	}
 
 	/** Kerning between two code points, from how the browser lays out the pair. */
 	#kern(fd, a, b) {
-		const key = a * 0x110000 + b;
-		let k = fd.kerning.get(key);
-		if (k !== undefined) return k;
+		const ascii = a < 128 && b < 128, key = ascii ? a * 128 + b : a * 0x110000 + b;
+		let k = ascii ? fd.asciiKerning[key] : fd.kerning.get(key);
+		if (k === k && k !== undefined) return k;
 		const ctx = this.#context2d();
 		ctx.font = fd.css;
 		const pair = String.fromCodePoint(a) + String.fromCodePoint(b);
 		k = ctx.measureText(pair).width - this.#glyph(fd, a).advance - this.#glyph(fd, b).advance;
 		if (Math.abs(k) < 0.01) k = 0;
-		fd.kerning.set(key, k);
+		if (ascii) fd.asciiKerning[key] = k; else fd.kerning.set(key, k);
 		return k;
 	}
 
-	/** Draws `text` in white into the scratch canvas and copies it to the atlas. */
+	/** Draws `text` in white into the atlas, to be uploaded with whatever else is new this frame. */
 	#rasterise(fd, text, left, w, h) {
 		if (w > ATLAS_SIZE - 2) w = ATLAS_SIZE - 2;
-		const scratch = this.#scratch;
-		if (scratch.width < w || scratch.height < h) {
-			// Resizing a canvas resets its context state.
-			scratch.width = Math.max(scratch.width, w);
-			scratch.height = Math.max(scratch.height, h);
-		}
-		const ctx = this.#scratchCtx;
-		ctx.font = fd.css;
-		ctx.clearRect(0, 0, w, h);
-		ctx.fillStyle = '#fff';
-		ctx.textBaseline = 'alphabetic';
-		ctx.fillText(text, left, 1 + fd.ascent);
-		// The copy only reads the top-left w×h of the scratch canvas.
-		return this.#atlasRegion(scratch, w, h);
+		const [page, spot] = this.#allocSpot(w, h);
+		const stage = this.#stageFor(page, spot), ctx = stage.ctx, y = spot.y - stage.y;
+		if (stage.font !== fd.css) ctx.font = stage.font = fd.css;
+		// Kept to its own box: its neighbours on the shelf are a pixel away.
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(spot.x, y, w, h);
+		ctx.clip();
+		ctx.fillText(text, spot.x + left, y + 1 + fd.ascent);
+		ctx.restore();
+		if (spot.x < stage.x0) stage.x0 = spot.x;
+		if (spot.x + w > stage.x1) stage.x1 = spot.x + w;
+		const size = page.size;
+		return new Region(page.bindGroup, spot.x / size, spot.y / size, (spot.x + w) / size, (spot.y + h) / size, 1 / size, 1 / size);
 	}
 
 	/** A whole string shaped by the browser's text engine, cached per font. */
@@ -1297,65 +1368,148 @@ export class WebGPURenderer extends Renderer {
 		return run;
 	}
 
-	/** Walks `text`, calling visit(glyph, pen, index, codePoint, wide) with the kerned pen in device pixels. Returns the final pen. */
-	#layout(fd, text, visit) {
-		let pen = 0, prev = -1;
-		for (let i = 0; i < text.length; i++) {
+	/**
+	 * `text` laid out in `fd`: its glyphs and the kerned pen position of each, in device
+	 * pixels from the start. Laid out once and kept, since the same strings are measured and
+	 * drawn frame after frame; and with the positions at hand, drawing can go straight to the
+	 * glyphs inside the clip rectangle instead of walking the string to find them.
+	 * Scripts that need shaping are not laid out glyph by glyph: for those `run` is set.
+	 */
+	#shape(fd, text) {
+		let shape = fd.shapes.get(text);
+		if (shape) return shape;
+		shape = fd.oldShapes.get(text) ?? (COMPLEX.test(text) ? { run: true, advance: this.#run(fd, text).advance } : this.#layout(fd, text));
+		if (fd.shapes.size >= SHAPE_CACHE_ENTRIES || fd.shapeChars > SHAPE_CACHE_CHARS) {
+			fd.oldShapes = fd.shapes;
+			fd.shapes = new Map();
+			fd.shapeChars = 0;
+		}
+		fd.shapes.set(text, shape);
+		fd.shapeChars += text.length;
+		return shape;
+	}
+
+	#layout(fd, text) {
+		const n = text.length, glyphs = new Array(n), pens = new Float32Array(n);
+		const index = n < 65536 ? new Uint16Array(n) : new Uint32Array(n);
+		let count = 0, pen = 0, prev = -1;
+		for (let i = 0; i < n; i++) {
 			const cp = text.codePointAt(i);
 			const g = this.#glyph(fd, cp);
-			const wide = cp > 0xffff;
 			if (prev >= 0) pen += this.#kern(fd, prev, cp);
-			if (visit) visit(g, pen, i, cp, wide);
+			glyphs[count] = g;
+			pens[count] = pen;
+			index[count++] = i;
 			pen += g.advance;
 			prev = cp;
-			if (wide) i++;
+			if (cp > 0xffff) i++;
 		}
-		return pen;
+		glyphs.length = count;
+		return { run: false, count, glyphs, pens, index, advance: pen };
 	}
 
 	measureText(font, text) {
 		const fd = this.#fontData(font), f = this.scale * this.pixelRatio;
-		const width = COMPLEX.test(text) ? this.#run(fd, text).advance : this.#layout(fd, text, null);
+		const width = text ? this.#shape(fd, text).advance : 0;
 		return new Point(Math.ceil(width / f) + (text.length ? 1 : 0), Math.ceil(fd.height / f));
 	}
 
 	textOffsets(font, text) {
 		const fd = this.#fontData(font), f = this.scale * this.pixelRatio;
 		const out = new Float32Array(text.length + 1);
-		if (COMPLEX.test(text)) {
+		if (!text) return out;
+		const shape = this.#shape(fd, text);
+		if (shape.run) {
 			// Shaped text has no per-character advances; measure prefixes instead.
 			const ctx = this.#context2d();
 			ctx.font = fd.css;
 			for (let i = 1; i <= text.length; i++) out[i] = ctx.measureText(text.slice(0, i)).width / f;
 			return out;
 		}
-		this.#layout(fd, text, (g, pen, i, _cp, wide) => {
-			out[i + 1] = (pen + g.advance) / f;
-			if (wide) out[i + 2] = out[i + 1];
-		});
+		const { glyphs, pens, index, count } = shape;
+		for (let k = 0; k < count; k++) {
+			const i = index[k], end = (pens[k] + glyphs[k].advance) / f;
+			out[i + 1] = end;
+			if (glyphs[k].cp > 0xffff) out[i + 2] = end;
+		}
 		return out;
 	}
 
 	renderText(font, x, y, text) {
 		if (!text) return;
 		const fd = this.#fontData(font), f = this.scale * this.pixelRatio;
-		const c = this.color.rgba;
-		const px = (x + this.offsetX) * f, py = Math.round((y + this.offsetY) * f) - 1;
-		if (COMPLEX.test(text)) {
+		const px = (x + this.offsetX) * f, py = Math.round((y + this.offsetY) * f) - 1, h = fd.height + 2;
+		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
+		const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
+		// Above or below the clip: nothing of it shows.
+		if (py >= cy1 || py + h <= cy0 || cx1 <= cx0) {
+			this.#noteCut((py + h <= cy0 ? 2 : 0) | (py >= cy1 ? 8 : 0) | (cx1 <= cx0 ? 5 : 0), cx0, cy0, cx1, cy1);
+			return;
+		}
+		const shape = this.#shape(fd, text), c = this.color.rgba;
+		if (shape.run) {
 			const run = this.#run(fd, text), r = run.region, rx = Math.round(px) - run.left;
 			this.#emit(r.bindGroup, MAIN, rx, py, rx + run.w, py + run.h, r.u0, r.v0, r.u1, r.v1, c, c, c, c);
 			return;
 		}
-		this.#layout(fd, text, (g, pen, _i, cp) => {
-			if (!g.region) return;
+		// Only the glyphs that can reach into the clip are looked at: found by their pen
+		// positions, which rise along the string (kerning aside, which `reach` allows for).
+		const { glyphs, pens, count } = shape, reach = fd.reach + h;
+		let first = 0, last = count;
+		if (px + reach < cx0) {
+			const limit = cx0 - px - reach;
+			for (let lo = 0, hi = count; ; ) {
+				if (lo >= hi) { first = lo; break; }
+				const mid = (lo + hi) >> 1;
+				if (pens[mid] < limit) lo = mid + 1; else hi = mid;
+			}
+		}
+		if (px + shape.advance - reach > cx1) {
+			const limit = cx1 - px + reach;
+			for (let lo = first, hi = count; ; ) {
+				if (lo >= hi) { last = lo; break; }
+				const mid = (lo + hi) >> 1;
+				if (pens[mid] <= limit) lo = mid + 1; else hi = mid;
+			}
+		}
+		if (first > 0 || last < count) this.#noteCut((first > 0 ? 1 : 0) | (last < count ? 4 : 0), cx0, cy0, cx1, cy1);
+		if (last <= first) return;
+
+		const o = this.opacity, cc = o < 1 ? mulAlpha(c, o) : c;
+		const whole = py >= cy0 && py + h <= cy1, y1 = py + h;
+		for (let i = first; i < last; i++) {
+			const g = glyphs[i];
+			if (!g.region) continue;
 			// Position to a third of a pixel: whole pixels plus one of three pre-shifted bitmaps.
-			const gx = px + pen;
+			const gx = px + pens[i];
 			let ix = Math.floor(gx), bin = Math.round((gx - ix) * SUBPIXEL_BINS);
 			if (bin === SUBPIXEL_BINS) { ix++; bin = 0; }
-			const glyph = bin ? this.#glyph(fd, cp, bin) : g, r = glyph.region;
-			const x0 = ix - g.left;
-			this.#emit(r.bindGroup, MAIN, x0, py, x0 + g.w, py + g.h, r.u0, r.v0, r.u1, r.v1, c, c, c, c);
-		});
+			const r = (bin ? g.bins?.[bin] ?? this.#glyphBin(fd, g, bin) : g).region;
+			const x0 = ix - g.left, x1 = x0 + g.w;
+			if (!whole || x0 < cx0 || x1 > cx1) {
+				this.#emit(r.bindGroup, MAIN, x0, py, x1, y1, r.u0, r.v0, r.u1, r.v1, c, c, c, c);
+				continue;
+			}
+			// Inside the clip, as nearly every glyph is: written out without the general case's tests.
+			if (this.#count >= this.#cur.capacity) this.#reserve(1);
+			const k = this.#count * W, F = this.#cur.f32, U = this.#cur.u32;
+			F[k] = x0; F[k + 1] = py; F[k + 2] = x1; F[k + 3] = y1;
+			F[k + 4] = r.u0; F[k + 5] = r.v0; F[k + 6] = r.u1; F[k + 7] = r.v1;
+			U[k + 8] = cc; U[k + 9] = cc; U[k + 10] = cc; U[k + 11] = cc;
+			F[k + 12] = 0; F[k + 13] = 0; F[k + 14] = 1; F[k + 15] = 1;
+			F[k + 16] = 0; F[k + 17] = 0; F[k + 18] = 0; F[k + 19] = 0;
+			U[k + 20] = KIND_TEX; U[k + 21] = 0; U[k + 22] = 0; U[k + 23] = 0;
+			const batch = this.#batch;
+			if (batch && batch.bindGroup === r.bindGroup && batch.variant === MAIN) batch.count++;
+			else this.#batches.push((this.#batch = { bindGroup: r.bindGroup, variant: MAIN, first: this.#count, count: 1 }));
+			this.#count++;
+			if (x0 < this.#bx0) this.#bx0 = x0;
+			if (x1 > this.#bx1) this.#bx1 = x1;
+		}
+		if (whole) {
+			if (py < this.#by0) this.#by0 = py;
+			if (y1 > this.#by1) this.#by1 = y1;
+		}
 	}
 
 	// ------------------------------------------------------------------------------------------

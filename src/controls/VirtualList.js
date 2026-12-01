@@ -76,6 +76,7 @@ export class VirtualList extends ScrollControl {
 	/** Rebinds every visible row at the next layout. */
 	refresh() {
 		this._refreshAll = true;
+		this._stale = true;
 		this.invalidate();
 		this.redraw();
 	}
