@@ -2,7 +2,8 @@ import { Pos } from '../core/types.js';
 import { Event } from '../core/Event.js';
 import { Base } from './Base.js';
 import { TreeView, TreeViewRow } from './TreeView.js';
-import { GridColumn, ColumnHeader, GridHeader, placeColumns, drawCells, sortKey, keyCompare } from './DataGrid.js';
+import { sortKey, keyCompare } from '../core/Sort.js';
+import { GridColumn, ColumnHeader, GridHeader, placeColumns, drawCells } from './DataGrid.js';
 
 class TreeGridRow extends TreeViewRow {
 	constructor(tree) {

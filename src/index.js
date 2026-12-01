@@ -41,6 +41,7 @@ export { ScrollBarButton, ScrollBarBar, BaseScrollBar, VerticalScrollBar, Horizo
 export { ScrollControl } from './controls/ScrollControl.js';
 export { Slider, SliderBar, HorizontalSlider, VerticalSlider } from './controls/Slider.js';
 export { TextBox, TextBoxNumeric, TextBoxMultiline, PasswordTextBox, NumericUpDown } from './controls/TextBox.js';
+export { CodeEditor, Languages, Token, clikeTokenizer } from './controls/CodeEditor.js';
 export { Menu, MenuItem, MenuDivider, MenuStrip } from './controls/Menu.js';
 export { ComboBox } from './controls/ComboBox.js';
 export { Table, TableRow } from './controls/Table.js';
@@ -62,6 +63,7 @@ export { ColorEditor, openColorPopup } from './controls/ColorEditor.js';
 export { Plot, Histogram, CurveEditor, GradientEditor } from './controls/Graphs.js';
 export { TextureView } from './controls/TextureView.js';
 export { BufferView } from './controls/BufferView.js';
+export { Timeline } from './controls/Timeline.js';
 export { TweakPanel, TweakFolder, Controller } from './controls/TweakPanel.js';
 export { ResizableControl, Modal, WindowControl, WindowCloseButton, WindowMaximizeButton, WindowMinimizeButton } from './controls/Window.js';
 export { TabButton, TabStrip, TabControl, TabTitleBar, DockedTabControl, DockBase } from './controls/Tab.js';

@@ -2383,3 +2383,285 @@ test('buffer view: given fields, the buffer shows as a table', () => {
 	assert.throws(() => { view.fields = [{ name: 'x', type: 'vec3' }]; }, /no type/);
 	view.dispose();
 });
+
+test('timeline: spans in tracks, zoomed and panned; a frame costs pixels, not spans', () => {
+	const tl = new G.Timeline(canvas);
+	tl.setBounds(0, 0, 900, 300);
+	// A call tree: frames of 16 ms, five calls in each, four in each of those.
+	const N = 300000, start = new Float64Array(N), end = new Float64Array(N), depth = new Uint8Array(N);
+	let k = 0;
+	for (let f = 0; k < N; f++) {
+		const t0 = f * 16;
+		start[k] = t0; end[k] = t0 + 15; depth[k++] = 0;
+		for (let a = 0; a < 5 && k < N; a++) {
+			const s = t0 + a * 3; start[k] = s; end[k] = s + 2.8; depth[k++] = 1;
+			for (let b = 0; b < 4 && k < N; b++) { start[k] = s + b * 0.7; end[k] = s + b * 0.7 + 0.6; depth[k++] = 2; }
+		}
+	}
+	let named = 0;
+	const track = tl.addTrack('CPU', { start, end, depth, name: i => { named++; return `fn ${i % 7}`; } });
+	tl.addTrack('GPU', { start: [0, 40, 30], end: [10, 90, 35], name: i => ['clear', 'shadows', 'blit'][i] });
+	settle();
+	assert.equal(track, 0);
+	assert.deepEqual(tl.extent, [0, end.reduce((m, v) => Math.max(m, v), 0)]);
+	const [a, b] = tl.range;
+	assert.ok(a < 0 && b > tl.extent[1], 'everything shows at first, with a margin');
+	// Zoomed out, what is drawn is bounded by the width, not by the 300,000 spans.
+	const r = canvas.skin.renderer, rect = r.drawFilledRect, text = r.renderText;
+	let rects = 0, texts = [];
+	r.drawFilledRect = () => { rects++; };
+	r.renderText = (_f, _x, _y, s) => { texts.push(s); };
+	tl.redraw(); tl._lanes.redraw(); settle();
+	assert.ok(rects > 100 && rects < 900 * 3 * 2 + 600, `${rects} rectangles for 300,000 spans`);
+	assert.ok(named < 3000, `names asked for: ${named}`);
+	// Zoomed in on one frame: its spans, with their names.
+	tl.zoomTo(1600, 1616);
+	rects = 0; texts = [];
+	settle();
+	assert.ok(rects > 26 && rects < 120, `${rects} rectangles for one frame`);
+	assert.ok(texts.includes('CPU') && texts.includes('GPU') && texts.filter(s => /^fn \d$/.test(s)).length >= 26);
+	r.drawFilledRect = rect;
+	r.renderText = text;
+	// Where things are.
+	const lanes = tl._lanes, g = tl.gutter;
+	assert.ok(Math.abs(tl.xOf(1608) - (g + (lanes.width - g) / 2)) < 0.01);
+	assert.ok(Math.abs(tl.timeAt(tl.xOf(1603.25)) - 1603.25) < 1e-9);
+	const cpu = tl._tracks[0], gpu = tl._tracks[1];
+	const hit = tl.spanAt(tl.xOf(1603.1), cpu.top + 18 + 5);
+	assert.equal(depth[hit.index], 1);
+	assert.ok(start[hit.index] <= 1603.1 && end[hit.index] > 1603.1);
+	assert.equal(tl.spanAt(tl.xOf(1602.9), cpu.top + 18 + 5), null, 'between two calls');
+	assert.equal(tl.spanAt(tl.xOf(1603.1), cpu.top + 3 * 18 + 5), null, 'below the deepest row');
+	// A click selects, a double click zooms to the span, Escape clears.
+	const seen = [];
+	tl.onSpanSelected.add((_t, e) => seen.push([e.track, e.index]));
+	const at = (t, y) => { const p = lanes.localPosToCanvas(tl.xOf(t), y); return [p.x, p.y]; };
+	canvas.inputMouseMoved(...at(1603.1, cpu.top + 18 + 5), 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	assert.deepEqual(seen, [[0, hit.index]]);
+	assert.match(lanes.toolTip?.text ?? '', /^fn \d {2}2\.80 ms$/);
+	canvas.inputMouseDoubleClick?.(0);
+	tl._doubleClick(...at(1603.1, cpu.top + 18 + 5));
+	assert.ok(Math.abs(tl.range[0] - (start[hit.index] - 0.28)) < 1e-9 && Math.abs(tl.range[1] - (end[hit.index] + 0.28)) < 1e-9);
+	tl.focus();
+	press(Key.Escape);
+	assert.deepEqual(seen.at(-1), [-1, -1]);
+	// The wheel zooms about the pointer; a drag pans; keys too.
+	tl.zoomTo(1000, 2000);
+	canvas.inputMouseMoved(...at(1250, cpu.top + 5), 0, 0);
+	canvas.inputMouseWheel(120);
+	assert.ok(Math.abs(tl.timeAt(lanes.canvasPosToLocal(...at(1250, 0)).x) - 1250) < 1e-6, 'the time under the pointer stays');
+	assert.ok(Math.abs(tl.range[1] - tl.range[0] - 1000 / 1.2) < 1e-6);
+	tl.zoomTo(1000, 2000);
+	const [x, y] = at(1500, cpu.top + 5);
+	drag(x, y, -100, 0);
+	const moved = 100 / (lanes.width - g) * 1000;
+	assert.ok(Math.abs(tl.range[0] - (1000 + moved)) < 1e-6, 'dragging left moves on in time');
+	assert.deepEqual(seen.at(-1), [-1, -1], 'a drag is not a click');
+	press(Key.Home);
+	assert.deepEqual(tl.range, [a, b]);
+	// Spans given out of order, and overlapping in one row, are still found.
+	assert.deepEqual(gpu.levels[0].index, new Uint32Array([0, 2, 1]));
+	tl.zoomTo(0, 100);
+	assert.deepEqual(tl.spanAt(tl.xOf(33), gpu.top + 5), { track: 1, index: 2 });
+	const odd = new G.Timeline(canvas);
+	odd.setBounds(0, 300, 400, 100);
+	odd.addTrack('overlap', { start: [0, 1, 2, 50], end: [100, 3, 4, 60] });
+	settle();
+	assert.deepEqual(odd.spanAt(odd.xOf(30), odd._tracks[0].top + 5), { track: 0, index: 0 }, 'a long span under later short ones');
+	odd.removeTrack(0);
+	assert.equal(odd.trackCount, 0);
+	settle();
+	tl.dispose();
+	odd.dispose();
+});
+
+test('code editor: typing, selection, undo and the keys of an editor', () => {
+	const ed = new G.CodeEditor(canvas);
+	ed.setBounds(0, 0, 500, 300);
+	let changes = 0;
+	ed.onTextChanged.add(() => changes++);
+	ed.text = 'fn main() {\n\tlet x = 1;\n}';
+	settle();
+	assert.equal(ed.lineCount, 3);
+	ed.focus();
+	const type = s => { for (const c of s) canvas.inputCharacter(c); };
+	const chord = (k, mods) => press(k, mods);
+	// Typing, Return keeps the indent, Tab indents.
+	ed.setCaret(1, 11);
+	press(Key.Return);
+	type('let y = 2;');
+	assert.equal(ed.text, 'fn main() {\n\tlet x = 1;\n\tlet y = 2;\n}');
+	assert.deepEqual(ed.caret, { line: 2, col: 11 });
+	// Undo takes the typed letters back together, then the line break; redo brings them back.
+	ed.undo();
+	assert.equal(ed.getLine(2), '\tlet y =', 'a word at a time');
+	ed.undo(); ed.undo(); ed.undo(); ed.undo();
+	assert.equal(ed.text, 'fn main() {\n\tlet x = 1;\n}');
+	assert.deepEqual(ed.caret, { line: 1, col: 11 });
+	ed.redo(); ed.redo(); ed.redo(); ed.redo(); ed.redo(); ed.redo();
+	assert.equal(ed.text, 'fn main() {\n\tlet x = 1;\n\tlet y = 2;\n}');
+	// Movement: by character over a line end, by word, Home twice, up and down keeping the column.
+	ed.setCaret(1, 0);
+	press(Key.Left);
+	assert.deepEqual(ed.caret, { line: 0, col: 11 });
+	press(Key.Right);
+	chord(Key.Right, [Key.Control]);
+	assert.deepEqual(ed.caret, { line: 1, col: 1 }, 'to the start of the next word');
+	chord(Key.Right, [Key.Control]);
+	assert.deepEqual(ed.caret, { line: 1, col: 5 });
+	chord(Key.Left, [Key.Control]);
+	assert.deepEqual(ed.caret, { line: 1, col: 1 });
+	press(Key.End);
+	press(Key.Home);
+	assert.equal(ed.caret.col, 1, 'Home: to the first character');
+	press(Key.Home);
+	assert.equal(ed.caret.col, 0, 'and again: to the start');
+	ed.setCaret(0, 9);
+	press(Key.Down);
+	assert.deepEqual(ed.caret, { line: 1, col: 6 }, 'a tab is four columns: column 9 is after "let x"');
+	press(Key.Down); press(Key.Down);
+	assert.deepEqual(ed.caret, { line: 3, col: 1 });
+	press(Key.Up);
+	assert.deepEqual(ed.caret, { line: 2, col: 6 }, 'the column is kept through a short line');
+	// Selection with Shift; typing replaces it; Backspace and Delete, also by word and across lines.
+	ed.setCaret(1, 5);
+	chord(Key.Right, [Key.Shift]); chord(Key.Right, [Key.Shift]);
+	assert.equal(ed.selectedText, 'x ');
+	type('z');
+	assert.equal(ed.getLine(1), '\tlet z= 1;');
+	press(Key.Backspace);
+	chord(Key.Backspace, [Key.Control]);
+	assert.equal(ed.getLine(1), '\t= 1;');
+	assert.equal(ed.caret.col, 1);
+	press(Key.Home);
+	press(Key.Backspace);
+	assert.equal(ed.text, 'fn main() {\t= 1;\n\tlet y = 2;\n}');
+	press(Key.End);
+	press(Key.Delete);
+	assert.equal(ed.lineCount, 2);
+	// Tab on a selection of lines moves them in, Shift+Tab out; select all, cut, paste.
+	ed.text = 'a\nb\nc';
+	ed.select(0, 0, 1, 1);
+	press(Key.Tab);
+	assert.equal(ed.text, '\ta\n\tb\nc');
+	chord(Key.Tab, [Key.Shift]);
+	assert.equal(ed.text, 'a\nb\nc');
+	let clip = '';
+	const { setClipboardText, getClipboardText } = G.Platform;
+	G.Platform.setClipboardText = t => { clip = t; };
+	G.Platform.getClipboardText = () => clip;
+	ed.selectAll();
+	ed.cut();
+	assert.equal(ed.text, '');
+	assert.equal(clip, 'a\nb\nc');
+	ed.paste(); ed.paste();
+	assert.equal(ed.text, 'a\nb\nca\nb\nc');
+	G.Platform.setClipboardText = setClipboardText;
+	G.Platform.getClipboardText = getClipboardText;
+	ed.undo();
+	assert.equal(ed.text, 'a\nb\nc');
+	// The mouse: a click puts the caret, a drag selects, a double click takes the word.
+	ed.text = 'alpha beta gamma\nsecond line';
+	settle();
+	const row = ed.rowFor(0), off = canvas.skin.renderer.textOffsets(ed._metrics.font, 'alpha beta gamma'), gx = ed._metrics.gutter;
+	const at = (col, line = 0) => { const p = row.localPosToCanvas(gx + off[col] + 1, 5 + line * ed.rowHeight); return [p.x, p.y]; };
+	canvas.inputMouseMoved(...at(7), 0, 0);
+	canvas.inputMouseButton(0, true);
+	assert.deepEqual(ed.caret, { line: 0, col: 7 });
+	canvas.inputMouseMoved(...at(3, 1), 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(ed.selectedText, 'eta gamma\nsec');
+	ed._mouse(row, ...at(8), true, 2);
+	assert.equal(ed.selectedText, 'beta');
+	ed.readOnly = true;
+	type('x'); press(Key.Backspace); press(Key.Return);
+	assert.equal(ed.text, 'alpha beta gamma\nsecond line');
+	assert.ok(changes > 10);
+	ed.dispose();
+});
+
+test('code editor: colours from a tokenizer that carries its state from line to line', () => {
+	const { Token: T, Languages, clikeTokenizer } = G;
+	const kinds = (line, state = 0, language = 'js') => {
+		const { tokens, state: end } = Languages[language](line, state), out = [];
+		for (let i = 0; i < tokens.length; i += 2) out.push([line.slice(tokens[i], tokens[i + 2] ?? line.length).trim(), tokens[i + 1]]);
+		return [out, end];
+	};
+	assert.deepEqual(kinds('const x = foo(1.5e-3, "a\\"b"); // done'), [[['const', T.keyword], ['x', T.text], ['=', T.punctuation], ['foo', T.function], ['(', T.punctuation], ['1.5e-3', T.number], [',', T.punctuation], ['"a\\"b"', T.string], [');', T.punctuation], ['// done', T.comment]], 0]);
+	assert.deepEqual(kinds('a /* open'), [[['a', T.text], ['/* open', T.comment]], 1]);
+	assert.deepEqual(kinds('still */ b', 1), [[['still */', T.comment], ['b', T.text]], 0]);
+	assert.deepEqual(kinds('no end', 1), [[['no end', T.comment]], 1]);
+	assert.deepEqual(kinds('x = `one', 0)[1], 2, 'a template string runs on');
+	assert.deepEqual(kinds('two` + y', 2), [[['two`', T.string], ['+', T.punctuation], ['y', T.text]], 0]);
+	assert.deepEqual(kinds('@vertex fn vs(p: vec3f) -> mat4x4<f32>', 0, 'wgsl')[0].filter(k => k[1] !== T.punctuation), [['@vertex', T.meta], ['fn', T.keyword], ['vs', T.function], ['p', T.text], ['vec3f', T.type], ['mat4x4', T.type], ['f32', T.type]]);
+	assert.deepEqual(kinds('#define N 4', 0, 'glsl'), [[['#define N 4', T.meta]], 0]);
+	assert.deepEqual(kinds('0x1F + 2', 0, 'c')[0], [['0x1F', T.number], ['+', T.punctuation], ['2', T.number]]);
+	assert.equal(typeof clikeTokenizer({ keywords: ['x'] }), 'function');
+	// In the editor: only the lines in view are tokenized, an edit recolours what it changes.
+	const ed = new G.CodeEditor(canvas);
+	ed.setBounds(0, 0, 500, 200);
+	let calls = [];
+	const js = Languages.js;
+	ed.tokenizer = (line, state) => { calls.push(line); return js(line, state); };
+	ed.text = Array.from({ length: 5000 }, (_, i) => (i === 2 ? '/* a comment' : i === 6 ? 'ends here */ let a = 1;' : `let v${i} = ${i};`)).join('\n');
+	settle();
+	assert.ok(calls.length < 100, `${calls.length} lines tokenized of 5,000`);
+	assert.equal(ed._states[4], 1, 'inside the comment');
+	assert.equal(ed._states[6], 0);
+	// Closing the comment early changes the state of the lines after it: they are coloured again.
+	calls = [];
+	ed.setCaret(3, 0);
+	ed.focus();
+	for (const c of '*/') canvas.inputCharacter(c);
+	settle();
+	assert.equal(ed._states[4], 0);
+	assert.ok(calls.includes('let v5 = 5;') && calls.length < 120, 'the lines in view again, not the file');
+	// A plain edit that leaves the state alone recolours one line.
+	calls = [];
+	ed.setCaret(10, 0);
+	canvas.inputCharacter('x');
+	settle();
+	assert.deepEqual([...new Set(calls)], ['xlet v10 = 10;']);
+	// Far ahead: the lines show at once and get their colours when the colouring arrives.
+	calls = [];
+	ed.setCaret(4990, 0);
+	frame();
+	assert.ok(ed.rowFor(4990), 'the line shows in the next frame');
+	for (let k = 0; k < 500 && ed._valid < 4990; k++) frame();
+	assert.ok(ed._valid >= 4990, 'the colouring has caught up');
+	// Diagnostics; languages by name.
+	ed.markers = [{ line: 4990, col: 4, endCol: 9, message: 'unused variable', severity: 'warning' }];
+	settle();
+	assert.equal(ed.rowFor(4990).toolTip?.text, 'unused variable');
+	canvas.inputCharacter('y');
+	settle();
+	assert.equal(ed.markers.length, 1, 'an edit inside a line keeps them');
+	press(Key.Return);
+	assert.equal(ed.markers.length, 0, 'lines moved: they are about text that is elsewhere now');
+	ed.language = 'wgsl';
+	assert.equal(ed.tokenizer, Languages.wgsl);
+	assert.throws(() => { ed.language = 'cobol'; }, /no "cobol"/);
+	ed.dispose();
+});
+
+test('code editor: a million lines', () => {
+	const ed = new G.CodeEditor(canvas);
+	ed.setBounds(0, 0, 500, 300);
+	ed.language = 'js';
+	ed.text = Array.from({ length: 1e6 }, (_, i) => `const line${i} = ${i}; // the quick brown fox`).join('\n');
+	settle();
+	assert.ok(ed._pool.length < 40);
+	ed.focus();
+	ed.setCaret(999999, 5);
+	settle();
+	assert.ok(ed.rowFor(999999), 'the last line shows');
+	const t = performance.now();
+	for (let i = 0; i < 20; i++) { canvas.inputCharacter('x'); frame(); }
+	press(Key.Return);
+	frame();
+	assert.ok(performance.now() - t < 1500, 'typing at the end of a million lines');
+	assert.equal(ed.lineCount, 1e6 + 1);
+	assert.equal(ed.getLine(999999), 'const' + 'x'.repeat(20));
+	ed.dispose();
+});
