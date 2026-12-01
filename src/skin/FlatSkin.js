@@ -335,9 +335,8 @@ export class FlatSkin extends Skin {
 	// --- scrolling -------------------------------------------------------------------------------
 
 	drawScrollBar(c, _horizontal, _depressed) {
-		const r = this.renderer;
-		r.setDrawColor(this.#soft(this.palette.text, 0.04));
-		r.drawFilledRect(0, 0, c.width, c.height);
+		const P = this.palette;
+		this.#body(c, P.panelAlt, P.border, 0, this.#frameRadius);
 	}
 
 	drawScrollBarBar(c, depressed, hovered, horizontal) {
@@ -345,13 +344,15 @@ export class FlatSkin extends Skin {
 		const pad = 3, w = c.width, h = c.height;
 		const thick = horizontal ? h - pad * 2 : w - pad * 2;
 		const color = depressed ? P.accent : hovered ? P.thumbHover : P.thumb;
-		if (horizontal) r.drawRoundedRect(1, pad, w - 2, thick, thick / 2, color);
-		else r.drawRoundedRect(pad, 1, thick, h - 2, thick / 2, color);
+		const border = depressed ? P.accent : P.borderStrong;
+		if (horizontal) r.drawRoundedRect(1, pad, w - 2, thick, thick / 2, color, border, 1);
+		else r.drawRoundedRect(pad, 1, thick, h - 2, thick / 2, color, border, 1);
 	}
 
 	drawScrollButton(c, direction, depressed, hovered, disabled) {
 		const r = this.renderer, P = this.palette;
-		if (!disabled && (hovered || depressed)) r.drawRoundedRect(1, 1, c.width - 2, c.height - 2, 3, depressed ? P.surfaceDown : P.surfaceHover);
+		const fill = disabled ? P.panelAlt : depressed ? P.surfaceDown : hovered ? P.surfaceHover : P.surface;
+		this.#body(c, fill, hovered && !disabled ? P.borderStrong : P.border, 1, this.#frameRadius);
 		const dir = direction === Pos.Top ? 'up' : direction === Pos.Bottom ? 'down' : direction === Pos.Left ? 'left' : 'right';
 		this.drawChevron(c.width / 2, c.height / 2, Math.min(7, Math.min(c.width, c.height) - 6), dir, disabled ? P.textDisabled : P.textDim, 1.25);
 	}
@@ -403,7 +404,7 @@ export class FlatSkin extends Skin {
 
 	// --- lists and trees -------------------------------------------------------------------------
 
-	drawListBox(c) { this.#body(c, this.palette.input, this.palette.border, 0, this.#frameRadius); }
+	drawListBox(c) { this.#body(c, this.palette.input, this.palette.borderStrong, 0, this.#frameRadius); }
 
 	drawListBoxLine(c, selected, even) {
 		const r = this.renderer, P = this.palette;
@@ -422,7 +423,11 @@ export class FlatSkin extends Skin {
 	drawTreeControl(c) { this.drawListBox(c); }
 
 	drawTreeButton(c, open) {
-		this.drawChevron(c.width / 2, c.height / 2, 7, open ? 'down' : 'right', this.palette.textDim, 1.25);
+		const r = this.renderer, P = this.palette;
+		const size = Math.min(c.width, c.height, 12);
+		r.drawRoundedRect((c.width - size) / 2, (c.height - size) / 2, size, size,
+			this.#frameRadius, c.isHovered ? P.surfaceHover : P.surface, P.borderStrong, 1);
+		this.drawChevron(c.width / 2, c.height / 2, 7, open ? 'down' : 'right', P.textDim, 1.25);
 	}
 
 	drawTreeNode(c, open, selected, labelHeight, labelWidth, halfWay, lastBranch, isRoot) {
@@ -434,12 +439,14 @@ export class FlatSkin extends Skin {
 
 	drawCategoryInner(c, collapsed) {
 		const r = this.renderer, P = this.palette;
+		this.#body(c, collapsed ? P.panelAlt : null, P.borderStrong, 0, this.#frameRadius);
+		if (collapsed) return;
 		r.pushClip();
-		r.clipTo(0, 0, c.width, collapsed ? c.height : 20);
-		r.drawRoundedRect(0, 0, c.width, Math.max(c.height, 24), this.#radius, P.panelAlt);
+		r.clipTo(0, 0, c.width, 20);
+		r.drawRoundedRect(0, 0, c.width, Math.max(c.height, 24), this.#frameRadius, P.panelAlt, P.borderStrong, 1);
 		r.popClip();
-		r.setDrawColor(P.border);
-		r.drawFilledRect(0, collapsed ? c.height - 1 : 19, c.width, 1);
+		r.setDrawColor(P.borderStrong);
+		r.drawFilledRect(0, 19, c.width, 1);
 	}
 
 	drawColorDisplay(control, color) {
