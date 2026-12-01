@@ -8,6 +8,12 @@ import { HorizontalScrollBar, VerticalScrollBar } from './ScrollBar.js';
  * control land in the inner panel.
  */
 export class ScrollControl extends Base {
+	/**
+	 * The largest the inner panel is made, in pixels per axis. Content larger than this (a
+	 * list of millions of rows) is scrolled by position rather than by moving the panel.
+	 */
+	static MAX_EXTENT = 1 << 24;
+
 	constructor(parent, name) {
 		super(parent, name);
 		this._canScrollH = true;
@@ -28,6 +34,14 @@ export class ScrollControl extends Base {
 		 */
 		this.fitWidth = false;
 		this.mouseInputEnabled = false;
+		// The content changed since the bars were worked out (see #sync).
+		this._stale = true;
+		// How far the content scrolls, in its own pixels; set by updateScrollBars().
+		this._rangeX = 0;
+		this._rangeY = 0;
+		// Size of the content at the last update; larger than the inner panel when it is scaled.
+		this._extentW = 0;
+		this._extentH = 0;
 
 		this._vbar = new VerticalScrollBar(this);
 		this._vbar.dock = Pos.Right;
@@ -73,13 +87,40 @@ export class ScrollControl extends Base {
 		this._canScrollV = vertical;
 		this._vbar.hidden = !vertical;
 		this._hbar.hidden = !horizontal;
+		this._stale = true;
 	}
 
 	setInnerSize(w, h) { this._innerPanel.setSize(w, h); }
 
-	onChildBoundsChanged(_child) {
-		this.updateScrollBars();
+	onChildBoundsChanged(child) {
+		// The bars and the inner panel are moved by updateScrollBars() itself.
+		if (child !== this._innerPanel && child !== this._vbar && child !== this._hbar) this._stale = true;
 		this.invalidate();
+	}
+
+	onChildAdded(child) {
+		this._stale = true;
+		super.onChildAdded(child);
+	}
+
+	onChildRemoved(child) {
+		this._stale = true;
+		super.onChildRemoved(child);
+	}
+
+	onBoundsChanged(ox, oy, ow, oh) {
+		super.onBoundsChanged(ox, oy, ow, oh);
+		if (this._w !== ow || this._h !== oh) this._stale = true;
+	}
+
+	/**
+	 * Works the bars out again if the content changed since they were. A change only marks
+	 * them stale: the work is done once, by the next layout or by whoever asks for the scroll
+	 * position first, however many children changed in between. (Done on every change, as
+	 * it used to be, filling a list was quadratic.)
+	 */
+	#sync() {
+		if (this._stale && this._innerPanel) this.updateScrollBars();
 	}
 
 	layout(skin) {
@@ -106,17 +147,28 @@ export class ScrollControl extends Base {
 
 	/** How far the content can scroll, in pixels: [x, y]. */
 	get scrollRange() {
-		const inner = this._innerPanel, [W, H] = this.#area;
-		const barW = this._vbar.hidden ? 0 : this._vbar.width, barH = this._hbar.hidden ? 0 : this._hbar.height;
-		const x = this._canScrollH && !this._hbar.hidden ? Math.max(0, inner.width - W + barW) : 0;
-		const y = this._canScrollV && !this._vbar.hidden ? Math.max(0, inner.height - H + barH) : 0;
-		return [x, y];
+		this.#sync();
+		return [this._rangeX, this._rangeY];
 	}
 
 	/** Size of the visible part of the content: [width, height]. */
 	get viewSize() {
+		this.#sync();
 		const [W, H] = this.#area;
 		return [W - (this._vbar.hidden ? 0 : this._vbar.width), H - (this._hbar.hidden ? 0 : this._hbar.height)];
+	}
+
+	/**
+	 * Where the inner panel's own origin lies in the content: [x, y]. Zero unless the content
+	 * is larger than the inner panel can be (MAX_EXTENT): then the panel is a window that
+	 * travels over the content, and what is placed in it goes at its content position less this.
+	 */
+	get contentOrigin() {
+		this.#sync();
+		const inner = this._innerPanel, f = this._frame;
+		const ox = this._extentW > inner.width ? Math.round(this.scrollX) + (inner.x - f) : 0;
+		const oy = this._extentH > inner.height ? Math.round(this.scrollY) + (inner.y - f) : 0;
+		return [ox, oy];
 	}
 
 	/** Horizontal scroll position in pixels. */
@@ -193,15 +245,20 @@ export class ScrollControl extends Base {
 	updateScrollBars() {
 		const inner = this._innerPanel, vbar = this._vbar, hbar = this._hbar;
 		if (!inner) return;
+		this._stale = false;
 		const f = this._frame, [W, H] = this.#area;
 		if (this.contentsAreDocked) {
 			vbar.hidden = true;
 			hbar.hidden = true;
+			this._rangeX = this._rangeY = 0;
+			this._extentW = this._extentH = 0;
 			inner.setBounds(f, f, W, H);
 			return;
 		}
 
 		const [contentW, contentH] = this.contentExtent();
+		this._extentW = contentW;
+		this._extentH = contentH;
 		const canV = this._canScrollV, canH = this._canScrollH;
 		// Which bars are needed is worked out afresh every time. A bar takes room from the
 		// other direction, so going by the bars as they are would keep both of them once
@@ -214,9 +271,13 @@ export class ScrollControl extends Base {
 		if (canV) this.#setBarNeeded(vbar, needV); else vbar.hidden = true;
 		if (canH) this.#setBarNeeded(hbar, needH); else hbar.hidden = true;
 
+		// The inner panel is as large as the content, up to a limit: sizes are 32-bit integers
+		// and quads 32-bit floats. Beyond it the panel stays at the limit and the bar's
+		// position is spread over the whole content (see contentOrigin).
+		const max = ScrollControl.MAX_EXTENT;
 		const barW = vbar.hidden ? 0 : vbar.width, barH = hbar.hidden ? 0 : hbar.height;
-		if (canH) inner.setSize(Math.max(W, contentW), Math.max(H, contentH));
-		else inner.setSize(W - (barW ? barW - 1 : 0), Math.max(H, contentH));
+		if (canH) inner.setSize(Math.max(W, Math.min(contentW, max)), Math.max(H, Math.min(contentH, max)));
+		else inner.setSize(W - (barW ? barW - 1 : 0), Math.max(H, Math.min(contentH, max)));
 		if (this.fitWidth) {
 			// The content's height follows from its width, so this settles over the layout passes.
 			for (const child of inner.children) {
@@ -224,18 +285,22 @@ export class ScrollControl extends Base {
 				const width = Math.max(1, W - barW - child.x - child.margin.right);
 				if (child.width !== width) child.width = width;
 			}
+			this._stale = false;
 		}
 
-		vbar.contentSize = inner.height;
+		const fullW = Math.max(inner.width, contentW), fullH = Math.max(inner.height, contentH);
+		vbar.contentSize = fullH;
 		vbar.viewableContentSize = H - barH;
-		hbar.contentSize = inner.width;
+		hbar.contentSize = fullW;
 		hbar.viewableContentSize = W - barW;
 
-		const rangeX = canH && !hbar.hidden ? Math.max(0, inner.width - W + barW) : 0;
-		const rangeY = canV && !vbar.hidden ? Math.max(0, inner.height - H + barH) : 0;
+		const scrollsH = canH && !hbar.hidden, scrollsV = canV && !vbar.hidden;
+		const rangeX = this._rangeX = scrollsH ? Math.max(0, fullW - W + barW) : 0;
+		const rangeY = this._rangeY = scrollsV ? Math.max(0, fullH - H + barH) : 0;
 		this.#anchor(hbar, this._anchorX, rangeX);
 		this.#anchor(vbar, this._anchorY, rangeY);
-		inner.setPos(f - Math.round(rangeX * hbar.scrolledAmount), f - Math.round(rangeY * vbar.scrolledAmount));
+		const panX = scrollsH ? Math.max(0, inner.width - W + barW) : 0, panY = scrollsV ? Math.max(0, inner.height - H + barH) : 0;
+		inner.setPos(f - Math.round(panX * hbar.scrolledAmount), f - Math.round(panY * vbar.scrolledAmount));
 	}
 
 	/** Keeps the scroll position, in pixels, across a change of the scrollable range. */

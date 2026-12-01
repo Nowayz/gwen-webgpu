@@ -109,14 +109,24 @@ export class Base extends Listener {
 		this.flowKeepWithNext = false;
 		/** A row to itself, as wide as the flow. */
 		this.flowFullRow = false;
-		/** Free-form storage for application data. */
-		this.userData = new Map();
-
-		this.onHoverEnter = new Event();
-		this.onHoverLeave = new Event();
+		// Made when first used: most controls never have application data or hover listeners,
+		// and a thousand rows should not carry a thousand empty maps.
+		this._userData = null;
+		this._onHoverEnter = null;
+		this._onHoverLeave = null;
 
 		this.setParent(parent);
 	}
+
+	/** Free-form storage for application data. @returns {Map<any, any>} */
+	get userData() { return (this._userData ??= new Map()); }
+	set userData(map) { this._userData = map; }
+	/** Fired when the pointer comes over the control. @returns {Event} */
+	get onHoverEnter() { return (this._onHoverEnter ??= new Event()); }
+	set onHoverEnter(event) { this._onHoverEnter = event; }
+	/** Fired when the pointer leaves the control. @returns {Event} */
+	get onHoverLeave() { return (this._onHoverLeave ??= new Event()); }
+	set onHoverLeave(event) { this._onHoverLeave = event; }
 
 	/** Applies several properties at once: `new Button(p).set({ text: 'OK', dock: Pos.Top })`. */
 	set(props) {
@@ -586,6 +596,8 @@ export class Base extends Listener {
 			if (child._hidden) continue;
 			const dock = child._dock;
 			if (dock & Pos.Fill) { fill = true; continue; }
+			// Placed by hand and with nothing to lay out: among thousands of children, most.
+			if (!dock && !visit && !child._needsLayout && !child._layoutBelow) continue;
 			const m = child._margin;
 			if (dock & Pos.Top) {
 				child.setBounds(bx + m.left, by + m.top, bw - m.left - m.right, child._h);
@@ -943,12 +955,12 @@ export class Base extends Listener {
 	get capturesTouchDrag() { return false; }
 
 	onMouseEnter() {
-		this.onHoverEnter.call(this);
+		this._onHoverEnter?.call(this);
 		this.redraw();
 	}
 
 	onMouseLeave() {
-		this.onHoverLeave.call(this);
+		this._onHoverLeave?.call(this);
 		this.redraw();
 	}
 

@@ -15,6 +15,9 @@ import { ScrollControl } from './ScrollControl.js';
  * Call `refresh()` after the items changed, or `refreshRow(index)` for one.
  */
 export class VirtualList extends ScrollControl {
+	/** The most rows a list takes: positions stay exact integers in a double up to here. */
+	static MAX_ROWS = 2 ** 44;
+
 	constructor(parent, name) {
 		super(parent, name);
 		this._rowCount = 0;
@@ -36,13 +39,24 @@ export class VirtualList extends ScrollControl {
 		this._vbar.nudgeDistance = this._rowHeight * 3;
 	}
 
+	/** Number of items. Not limited by pixels: the list scrolls by position (ScrollControl.MAX_EXTENT). */
 	get rowCount() { return this._rowCount; }
 	set rowCount(n) {
-		n = Math.max(0, n | 0);
+		n = Math.min(VirtualList.MAX_ROWS, Math.max(0, Math.floor(Number(n) || 0)));
 		if (this._rowCount === n) return;
 		this._rowCount = n;
 		this.refresh();
 	}
+
+	// Where rows are: one fixed height here; VariableList overrides these four.
+	/** @protected Top of row `i` in the content, in pixels. */
+	_rowTop(i) { return i * this._rowHeight; }
+	/** @protected Height of row `i`. */
+	_rowSize(_i) { return this._rowHeight; }
+	/** @protected Index of the row that content position `y` falls in (unclamped). */
+	_rowAt(y) { return Math.floor(y / this._rowHeight); }
+	/** @protected Height of all the rows. */
+	_rowsHeight() { return this._rowCount * this._rowHeight; }
 
 	get rowHeight() { return this._rowHeight; }
 	set rowHeight(h) {
@@ -88,15 +102,15 @@ export class VirtualList extends ScrollControl {
 	/** Index of the item at a canvas position, or -1. */
 	indexAt(x, y) {
 		const p = this._innerPanel.canvasPosToLocal(x, y);
-		const i = Math.floor(p.y / this._rowHeight);
+		const i = this._rowAt(p.y + this.contentOrigin[1]);
 		return i >= 0 && i < this._rowCount ? i : -1;
 	}
 
 	/** First and last (inclusive) item indices that are at least partly visible. */
 	get visibleRange() {
 		const [, vh] = this.viewSize, top = this.scrollY;
-		const first = Math.max(0, Math.floor(top / this._rowHeight));
-		const last = Math.min(this._rowCount - 1, Math.floor((top + Math.max(0, vh) - 1) / this._rowHeight));
+		const first = Math.max(0, this._rowAt(top));
+		const last = Math.min(this._rowCount - 1, this._rowAt(top + Math.max(0, vh) - 1));
 		return [first, last];
 	}
 
@@ -107,9 +121,9 @@ export class VirtualList extends ScrollControl {
 	scrollToIndex(index) {
 		if (index < 0 || index >= this._rowCount) return;
 		this.updateScrollBars();
-		const [, vh] = this.viewSize, top = index * this._rowHeight, sy = this.scrollY;
+		const [, vh] = this.viewSize, top = this._rowTop(index), height = this._rowSize(index), sy = this.scrollY;
 		if (top < sy) this.scrollY = top;
-		else if (top + this._rowHeight > sy + vh) this.scrollY = top + this._rowHeight - vh;
+		else if (top + height > sy + vh) this.scrollY = top + height - vh;
 	}
 
 	ensureVisible(control) {
@@ -119,7 +133,7 @@ export class VirtualList extends ScrollControl {
 	}
 
 	/** The content's size follows from the number of rows; the row controls are only a window onto it. */
-	contentExtent() { return [this.contentWidth, this._rowCount * this._rowHeight]; }
+	contentExtent() { return [this.contentWidth, this._rowsHeight()]; }
 
 	layout(skin) {
 		super.layout(skin);
@@ -154,11 +168,14 @@ export class VirtualList extends ScrollControl {
 			this._bound.set(row, -1);
 			row.hidden = true;
 		}
+		// The inner panel holds the rows at their content positions, unless there is more content
+		// than a panel can be: then it is a window over the content, and rows go where they show in it.
+		const originY = this.contentOrigin[1];
 		for (const row of this._pool) {
 			const i = this._bound.get(row);
 			if (i < 0) continue;
 			row.hidden = false;
-			row.setBounds(0, i * this._rowHeight, width, this._rowHeight);
+			row.setBounds(0, this._rowTop(i) - originY, width, this._rowSize(i));
 		}
 		this._refreshAll = false;
 	}
