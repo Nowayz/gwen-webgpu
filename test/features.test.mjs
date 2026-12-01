@@ -1841,3 +1841,89 @@ test('data grid: only the columns in view are drawn, and cell text is worked out
 	assert.ok(formatted.size > 0 && formatted.size <= 7);
 	grid.dispose();
 });
+
+test('tree view: opening and closing nodes changes the rows as a full rebuild would', () => {
+	let seed = 5;
+	const rnd = n => (seed = (seed * 1103515245 + 12345) >>> 0) % n;
+	for (const withParent of [true, false]) {
+		// A random tree of plain objects.
+		const all = [], root = { name: 'root', kids: [], up: null };
+		const grow = (node, depth) => {
+			const n = depth > 5 ? 0 : rnd(5);
+			for (let i = 0; i < n; i++) {
+				const kid = { name: `${node.name}/${i}`, kids: [], up: node };
+				node.kids.push(kid);
+				all.push(kid);
+				grow(kid, depth + 1);
+			}
+		};
+		while (all.length < 300) grow(root, 0);
+		const tv = new G.TreeView(canvas);
+		tv.setBounds(0, 0, 300, 200);
+		const model = { children: o => o.kids, text: o => o.name };
+		if (withParent) model.parent = o => o.up;
+		tv.setModel(root, model);
+		settle();
+		const expect = () => {
+			const out = [];
+			const visit = (node, depth) => {
+				out.push(`${depth} ${node.name} ${node.kids.length > 0 && tv.isExpanded(node) ? 'open' : node.kids.length ? 'closed' : 'leaf'}`);
+				if (node.kids.length && tv.isExpanded(node)) for (const k of node.kids) visit(k, depth + 1);
+			};
+			for (const k of root.kids) visit(k, 0);
+			return out;
+		};
+		const rows = () => tv.entries.map(e => `${e.depth} ${e.node.name} ${e.expanded ? 'open' : e.hasChildren ? 'closed' : 'leaf'}`);
+		for (let step = 0; step < 400; step++) {
+			const node = all[rnd(all.length)], what = rnd(20);
+			const cursorNode = tv.nodeAt(tv._cursor);
+			if (what < 9) tv.expand(node);
+			else if (what < 16) tv.collapse(node);
+			else if (what < 18) tv.reveal(node);
+			else if (what === 18) tv.select(node);
+			else if (rnd(8) === 0) tv.expandAll(); else if (rnd(8) === 0) tv.collapseAll();
+			if (step % 7 === 0) settle();
+			assert.deepEqual(rows(), expect(), `parents ${withParent}, step ${step}`);
+			assert.equal(tv.rowCount, tv._nodes.length);
+			if (what < 16 && cursorNode && tv.indexOf(cursorNode) >= 0) assert.equal(tv.nodeAt(tv._cursor), cursorNode, 'the cursor stays on its node');
+		}
+		tv.dispose();
+	}
+});
+
+test('tree view: closing a node moves the cursor in it to that node, and rows rebind', () => {
+	const tv = new G.TreeView(canvas);
+	tv.setBounds(0, 0, 300, 200);
+	const a = tv.root.add('a'), b = tv.root.add('b');
+	for (let i = 0; i < 5; i++) a.add(`a${i}`);
+	a.children[1].add('deep');
+	settle();
+	tv.expand(a);
+	settle();
+	const shown = () => tv.visibleRows.sort((x, y) => x.index - y.index).map(r => r.entry.node.text);
+	assert.deepEqual(shown(), ['a', 'a0', 'a1', 'a2', 'a3', 'a4', 'b']);
+	tv.select(a.children[3]);
+	assert.equal(tv._cursor, 4);
+	tv.collapse(a);
+	settle();
+	assert.equal(tv._cursor, 0, 'on the node that closed');
+	assert.deepEqual(shown(), ['a', 'b']);
+	// The same object under two parents is not opened in one place only.
+	const shared = { name: 'shared', kids: [{ name: 'leaf', kids: [] }] };
+	const top = { name: 'top', kids: [{ name: 'x', kids: [shared] }, { name: 'y', kids: [shared] }] };
+	tv.setModel(top, { children: o => o.kids, text: o => o.name });
+	tv.expandAll();
+	settle();
+	assert.deepEqual(tv.entries.map(e => e.node.name), ['x', 'shared', 'leaf', 'y', 'shared', 'leaf']);
+	tv.collapse(shared);
+	assert.deepEqual(tv.entries.map(e => e.node.name), ['x', 'shared', 'y', 'shared']);
+	// A chain deeper than the call stack.
+	let deep = { name: 'd0', kids: [] };
+	const chain = deep;
+	for (let i = 1; i < 30000; i++) { const next = { name: `d${i}`, kids: [] }; deep.kids.push(next); deep = next; }
+	tv.setModel({ name: 'r', kids: [chain] }, { children: o => o.kids, text: o => o.name });
+	tv.expandAll();
+	assert.equal(tv.rowCount, 30000);
+	assert.equal(tv.entryAt(29999).depth, 29999);
+	tv.dispose();
+});
