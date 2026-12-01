@@ -1927,3 +1927,255 @@ test('tree view: closing a node moves the cursor in it to that node, and rows re
 	assert.equal(tv.entryAt(29999).depth, 29999);
 	tv.dispose();
 });
+
+// ---------------------------------------------------------------------------------------------
+// new controls
+
+test('variable list: rows of different heights, measured as they show', () => {
+	const list = new G.VariableList(canvas);
+	list.setBounds(0, 0, 300, 200);
+	const height = i => 10 + (i * 7919 % 7) * 9;
+	let measured = 0;
+	list.onCreateRow = l => new G.Base(l);
+	list.onMeasureRow = i => { measured++; return height(i); };
+	list.rowCount = 100000;
+	settle();
+	assert.ok(measured > 3 && measured < 60, `only what shows is measured (${measured})`);
+	const rows = () => list.visibleRows.map(r => [list.indexOf(r), r.y - 0, r.height]).sort((a, b) => a[0] - b[0]);
+	const check = what => {
+		const shown = rows(), origin = list.contentOrigin[1], scroll = list.scrollY;
+		assert.ok(shown.length > 0, what);
+		for (const [i, , h] of shown) assert.equal(h, height(i), `${what}: height of row ${i}`);
+		for (let k = 1; k < shown.length; k++) {
+			assert.equal(shown[k][0], shown[k - 1][0] + 1, `${what}: consecutive`);
+			assert.equal(shown[k][1], shown[k - 1][1] + shown[k - 1][2], `${what}: no gap or overlap at row ${shown[k][0]}`);
+		}
+		assert.ok(shown[0][1] + origin <= scroll + 0.5 && shown.at(-1)[1] + shown.at(-1)[2] + origin >= scroll + list.viewSize[1] - 0.5, `${what}: the view is covered`);
+	};
+	check('at the top');
+	// Scrolling by the wheel in both directions keeps rows where they were, relative to the movement.
+	canvas.inputMouseMoved(100, 100, 0, 0);
+	list.scrollToIndex(50000);
+	settle();
+	check('jumped to the middle');
+	assert.ok(list.rowFor(50000), 'the row jumped to shows');
+	for (const dir of [1, -1, -1, 1, -1]) {
+		for (let k = 0; k < 12; k++) {
+			const mark = list.visibleRows.map(r => [list.indexOf(r), r.y + list.contentOrigin[1] - list.scrollY]).sort((a, b) => a[0] - b[0])[2];
+			const before = list.scrollY;
+			canvas.inputMouseWheel(dir * 120);
+			settle();
+			check(`wheel ${dir} #${k}`);
+			const row = list.rowFor(mark[0]);
+			if (!row) continue;
+			// A row that stays in view moves by what the view scrolled and by nothing else.
+			const now = row.y + list.contentOrigin[1] - list.scrollY, wheel = now - mark[1];
+			assert.ok(Math.abs(wheel - dir * 2 * list._vbar.nudgeDistance) < 1.5, `row ${mark[0]} moved ${wheel} for a wheel step (scroll ${before} -> ${list.scrollY})`);
+		}
+	}
+	// The ends.
+	list.scrollToBottom();
+	settle();
+	check('at the bottom');
+	const last = rows().at(-1);
+	assert.equal(last[0], 99999);
+	assert.equal(Math.round(last[1] + last[2] + list.contentOrigin[1]), Math.round(list.scrollY + list.viewSize[1]), 'the last row ends at the bottom of the view');
+	list.scrollToIndex(0);
+	settle();
+	assert.equal(list.scrollY, 0);
+	// Positions add up to the heights, measured or not.
+	let total = 0;
+	for (let i = 0; i < 3000; i++) { assert.equal(list._rowTop(i), total, `top of ${i}`); assert.equal(list._rowAt(total), i); total += list._rowSize(i); }
+	// A row that shows whole is not scrolled to; one below goes to the bottom edge.
+	const at = list.scrollY;
+	list.scrollToIndex(1);
+	assert.equal(list.scrollY, at);
+	list.scrollToIndex(40);
+	settle();
+	const forty = list.rowFor(40);
+	assert.equal(Math.round(forty.y + forty.height + list.contentOrigin[1] - list.scrollY), Math.round(list.viewSize[1]));
+	// Another width: other heights, the same row on top.
+	const topBefore = rows()[0][0];
+	list.onMeasureRow = (i, w) => (w < 250 ? 2 : 1) * height(i);
+	list.setSize(200, 200);
+	settle();
+	assert.equal(rows()[0][0], topBefore);
+	assert.equal(rows()[1][2], 2 * height(topBefore + 1));
+	// One row changes; rows appended keep what was measured.
+	const tall = rows()[1][0];
+	const old = list.onMeasureRow;
+	list.onMeasureRow = (i, w) => (i === tall ? 77 : old(i, w));
+	list.invalidateRow(tall);
+	settle();
+	assert.equal(list.rowFor(tall).height, 77);
+	measured = 0;
+	list.setRowCount(100500, true);
+	settle();
+	assert.equal(list.rowFor(tall).height, 77);
+	list.rowCount = 20;
+	settle();
+	assert.equal(rows().at(-1)[0], 19);
+	list.dispose();
+});
+
+test('variable list: a hundred million rows cost what has been looked at', () => {
+	const list = new G.VariableList(canvas);
+	list.setBounds(0, 0, 300, 200);
+	list.onCreateRow = l => new G.Base(l);
+	list.onMeasureRow = i => 12 + (i % 5) * 10;
+	list.rowCount = 1e8;
+	settle();
+	list.scrollToIndex(77777777);
+	settle();
+	assert.ok(list.rowFor(77777777));
+	list.scrollToBottom();
+	settle();
+	assert.ok(list.rowFor(1e8 - 1), 'the last row can be reached');
+	assert.ok(list._blocks.size <= 6, `blocks of heights kept: ${list._blocks.size}`);
+	list.dispose();
+});
+
+test('fuzzy score: abbreviations match, better placements score higher', () => {
+	const { fuzzyScore } = G;
+	assert.equal(fuzzyScore('xyz', 'git commit'), -Infinity);
+	assert.equal(fuzzyScore('tig', 'git'), -Infinity, 'in order only');
+	assert.equal(fuzzyScore('', 'anything'), 0);
+	assert.ok(fuzzyScore('GC', 'git commit') > -Infinity, 'case is ignored');
+	const better = (q, a, b) => assert.ok(fuzzyScore(q, a) > fuzzyScore(q, b), `"${q}": "${a}" before "${b}"`);
+	better('gc', 'git commit', 'magic');                         // word starts
+	better('tw', 'View: Toggle Wireframe', 'Network: show two');   // both at word starts
+	better('save', 'File: Save', 'File: Save All Versions');       // the shorter of two equal matches
+	better('fb', 'FooBar', 'foobar');                              // a capital inside a word
+	better('file', 'file', 'f-i-l-e');                             // together rather than apart
+	better('ab', 'xx ab', 'xa xxxxb');                             // at the start of a word rather than inside two
+	better('fsa', 'File: Save All', 'File: Save');                 // three initials rather than two and a letter
+	// The best placement, not the first: the "s" of "save" rather than the one in "es".
+	assert.ok(fuzzyScore('sa', 'files: save') > fuzzyScore('sa', 'files: xave a'));
+});
+
+test('drop-down: a virtualised list that narrows as you type', () => {
+	const pick = new G.DropDown(canvas);
+	pick.setBounds(20, 20, 180, 22);
+	pick.placeholder = 'Choose';
+	let made = 0;
+	pick.setItems(1e6, i => { made++; return `choice ${i}`; });
+	settle();
+	assert.equal(pick.text, 'Choose');
+	assert.ok(made < 5, 'no item is made until it shows');
+	const chosen = [];
+	pick.onSelection.add((_c, e) => chosen.push([e.index, e.text]));
+	canvas.inputMouseMoved(...centre(pick), 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	settle();
+	assert.ok(pick.isOpen);
+	const popup = pick._popup, list = popup.list;
+	assert.ok(popup.box.hasFocus, 'the box has the keyboard');
+	assert.ok(list._body._pool.length <= 14 && made < 100, `only the rows that show exist (${list._body._pool.length} rows, ${made} texts)`);
+	assert.equal(popup.height, 4 + 4 + 22 + 4 + 12 * list.rowHeight + 2);
+	for (const c of '77777') canvas.inputCharacter(c);
+	let frames = 0;
+	while (list.filtering && frames++ < 100000) frame();
+	settle();
+	assert.equal(list.rowCount, 19, '77777, then 177777 … 977777 and 777770 … 777779, with 777777 in both');
+	assert.deepEqual(list.selectedRows, [77777], 'the first match is the one Return takes');
+	press(Key.Down);
+	press(Key.Down);
+	press(Key.Return);
+	settle();
+	assert.ok(!pick.isOpen);
+	assert.deepEqual(chosen, [[277777, 'choice 277777']]);
+	assert.equal(pick.text, 'choice 277777');
+	assert.ok(pick.hasFocus, 'the keyboard goes back to the control');
+	// Closed: arrows step, a letter opens the list with it.
+	press(Key.Down);
+	assert.deepEqual(chosen.at(-1), [277778, 'choice 277778']);
+	canvas.inputCharacter('9');
+	settle();
+	assert.ok(pick.isOpen);
+	assert.equal(popup.box.text, '9');
+	press(Key.Escape);
+	settle();
+	assert.ok(!pick.isOpen);
+	assert.equal(pick.selectedIndex, 277778);
+	// Few matches: the popup is as tall as they are. A click chooses.
+	pick.items = ['Albania', 'Algeria', 'Andorra', 'Angola', 'Argentina', 'Armenia'];
+	assert.equal(pick.selectedIndex, -1);
+	pick.open();
+	settle();
+	assert.equal(popup.height, 4 + 4 + 22 + 4 + 6 * list.rowHeight + 2);
+	for (const c of 'an') canvas.inputCharacter(c);
+	settle();
+	assert.deepEqual(list.view.map(i => pick.items[i]), ['Albania', 'Andorra', 'Angola']);
+	assert.equal(popup.height, 4 + 4 + 22 + 4 + 3 * list.rowHeight + 2);
+	const row = list.controlForRow(3);
+	canvas.inputMouseMoved(...centre(row), 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	settle();
+	assert.ok(!pick.isOpen);
+	assert.equal(pick.selectedItem, 'Angola');
+	// Opening again starts at the current choice, with an empty box.
+	pick.open();
+	settle();
+	assert.equal(popup.box.text, '');
+	assert.equal(list.rowCount, 6);
+	assert.deepEqual(list.selectedRows, [3]);
+	canvas.inputMouseMoved(900, 700, 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	settle();
+	assert.ok(!pick.isOpen, 'a click elsewhere closes it');
+	pick.dispose();
+	assert.ok(popup.disposed);
+});
+
+test('command palette: finds a command by a few letters and runs it', () => {
+	const palette = new G.CommandPalette(canvas);
+	const ran = [];
+	palette.commands = [
+		{ title: 'File: Save', shortcut: 'Ctrl+S', run: () => ran.push('save') },
+		{ title: 'File: Save All', run: () => ran.push('save all') },
+		{ title: 'View: Toggle Wireframe', shortcut: 'W', run: () => ran.push('wire') },
+		{ title: 'View: Reset Camera', run: () => ran.push('camera') },
+		{ title: 'Disabled', enabled: false, run: () => ran.push('never') },
+	];
+	palette.add('Help: About', () => ran.push('about'));
+	palette.open();
+	settle();
+	assert.ok(palette.isOpen && palette.box.hasFocus);
+	assert.deepEqual(palette.list.view.map(c => c.title), ['File: Save', 'File: Save All', 'View: Toggle Wireframe', 'View: Reset Camera', 'Help: About']);
+	assert.ok(Math.abs(palette.x + palette.width / 2 - canvas.width / 2) <= 1, 'in the middle');
+	for (const c of 'tw') canvas.inputCharacter(c);
+	settle();
+	assert.equal(palette.list.view[0].title, 'View: Toggle Wireframe');
+	assert.equal(palette.list.cellText(palette.list.view[0], 1), 'W');
+	press(Key.Return);
+	settle();
+	assert.deepEqual(ran, ['wire']);
+	assert.ok(!palette.isOpen);
+	// What ran last comes first when nothing is typed.
+	let fired = null;
+	palette.onRun.add((_p, { command }) => { fired = command.title; });
+	palette.open();
+	settle();
+	assert.equal(palette.list.view[0].title, 'View: Toggle Wireframe');
+	for (const c of 'fsa') canvas.inputCharacter(c);
+	settle();
+	assert.deepEqual(palette.list.view.map(c => c.title), ['File: Save All', 'File: Save']);
+	press(Key.Down);
+	press(Key.Return);
+	assert.deepEqual(ran, ['wire', 'save']);
+	assert.equal(fired, 'File: Save');
+	palette.open();
+	for (const c of 'zzz') canvas.inputCharacter(c);
+	settle();
+	assert.equal(palette.list.rowCount, 0);
+	press(Key.Return);
+	assert.ok(palette.isOpen, 'nothing to run: it stays');
+	press(Key.Escape);
+	assert.ok(!palette.isOpen);
+	// Many commands.
+	palette.commands = Array.from({ length: 50000 }, (_, i) => ({ title: `Module ${i % 500}: Action Number ${i}` }));
+	const t = performance.now();
+	assert.equal(palette.match('m7an9')[0].title, 'Module 7: Action Number 9007');
+	assert.ok(performance.now() - t < 1500);
+	palette.dispose();
+});

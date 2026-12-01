@@ -721,7 +721,11 @@ export class DataGrid extends Base {
 		this._cursor = this._cursorRow === undefined ? -1 : this.#indexOf(this._cursorRow);
 		this._anchor = this._anchorRow === undefined ? -1 : this.#indexOf(this._anchorRow);
 		this._body.rowCount = count;
+		this._viewChanged();
 	}
+
+	/** @protected The rows shown have been worked out again (also for each slice of a filter in progress). */
+	_viewChanged() {}
 
 	// ------------------------------------------------------------------------------------------
 	// sorting and filtering
@@ -1001,12 +1005,14 @@ export class DataGrid extends Base {
 
 	/** Selects the row at view index `i` as a click or arrow key does, honouring Ctrl and Shift. */
 	_clickRow(i, fromKeyboard = false) {
-		const row = this.getRow(i);
-		if (row === null || i < 0 || i >= this._count) return;
+		// Of the view as it stands: a click does not wait for a filter that is still running.
+		this.#settle();
+		if (i < 0 || i >= this._count) return;
+		const row = this._rowAt(i);
 		if (this.multiSelect && Input.isShiftDown && this._anchor >= 0) {
 			if (!Input.isControlDown) this.#clearSelection();
 			const [a, b] = this._anchor < i ? [this._anchor, i] : [i, this._anchor];
-			for (let k = a; k <= b; k++) this._selection.add(this.getRow(k));
+			for (let k = a; k <= b; k++) this._selection.add(this._rowAt(k));
 			this.#cursorTo(i, false);
 		} else if (this.multiSelect && Input.isControlDown && !fromKeyboard) {
 			if (this._selection.has(row)) this._selection.delete(row); else this._selection.add(row);
@@ -1040,7 +1046,8 @@ export class DataGrid extends Base {
 	// keyboard
 
 	#moveCursor(to) {
-		const n = this.rowCount;
+		this.#settle();
+		const n = this._count;
 		if (!n) return true;
 		this._clickRow(clamp(to, 0, n - 1), true);
 		return true;
@@ -1050,7 +1057,7 @@ export class DataGrid extends Base {
 	onKeyPageUp(down) { return down ? this.#moveCursor(this._cursor - this._body.pageRows) : true; }
 	onKeyPageDown(down) { return down ? this.#moveCursor(Math.max(0, this._cursor) + this._body.pageRows) : true; }
 	onKeyHome(down) { return down ? this.#moveCursor(0) : true; }
-	onKeyEnd(down) { return down ? this.#moveCursor(this.rowCount - 1) : true; }
+	onKeyEnd(down) { return down ? this.#moveCursor(Infinity) : true; }
 	onKeyReturn(down) {
 		if (!down) this.activate(this.getRow(this._cursor) ?? this.selectedRow);
 		return true;
