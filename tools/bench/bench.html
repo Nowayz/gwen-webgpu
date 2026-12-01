@@ -1,0 +1,114 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>GWEN WebGPU benchmarks</title>
+<style>html, body { margin: 0; height: 100%; background: #222; overflow: hidden } #gui { display: block; width: 100vw; height: 100vh }</style>
+</head>
+<body>
+<canvas id="gui"></canvas>
+<script type="module">
+// Measures CPU time per frame through the real renderer. Driven by tools/bench/browser.py, which
+// calls bench() and collects what it returns; `?src=` picks the library to measure.
+const src = new URLSearchParams(location.search).get('src') ?? '../../src/index.js';
+try {
+	const G = await import(src);
+	const el = document.getElementById('gui');
+	const renderer = await G.WebGPURenderer.create(el);
+	const skin = new G.FlatSkin(renderer, 'dark');
+	const canvas = new G.Canvas(skin);
+	canvas.drawBackground = true;
+	canvas.backgroundColor = skin.background;
+	const host = new G.DomHost(el, canvas, { autoStart: false });
+	host.resize();
+	const frame = () => { canvas.doThink(); if (canvas.needsRedraw) canvas.renderCanvas(); };
+	const settle = () => { for (let i = 0; i < 6; i++) frame(); };
+	const clear = () => { for (const c of [...canvas.children]) c.dispose(); settle(); };
+	const results = {};
+	const record = (name, value, unit = 'ms') => { results[name] = { value: +value.toPrecision(4), unit }; };
+	const time = f => { const t = performance.now(); f(); return performance.now() - t; };
+	const median = (n, f) => { const ts = []; for (let i = 0; i < n; i++) ts.push(time(() => f(i))); ts.sort((a, b) => a - b); return ts[n >> 1]; };
+
+	globalThis.bench = async () => {
+		const font = skin.defaultFont, r = renderer;
+		const open = () => { r.begin(); r.setClipRegion(0, 0, 100000, 100000); r.setRenderOffset(0, 0); r.setDrawColor(G.Colors.White); };
+
+		// --- a million-row grid
+		const N = 1e6, types = ['Texture', 'Mesh', 'Material', 'Shader', 'Audio'];
+		const rows = Array.from({ length: N }, (_, i) => ({ id: i, name: `asset_${(i * 2654435761 % 4294967296).toString(36)}.${types[i % 5].toLowerCase()}`, type: types[i % 5], path: `content/level_${i % 40}/props/${i % 977}`, modified: `2026-11-${String(1 + i % 28).padStart(2, '0')} ${String(i % 24).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`, size: (i * 7919) % 5000000 }));
+		let grid = new G.DataGrid(canvas);
+		grid.dock = G.Pos.Fill;
+		grid.columns = [{ title: '#', key: 'id', width: 80, align: 'right' }, { title: 'Name', key: 'name' }, { title: 'Type', key: 'type', width: 90 }, { title: 'Path', key: 'path' }, { title: 'Modified', key: 'modified', width: 140 }, { title: 'Size', key: 'size', width: 90, align: 'right', format: v => (v / 1024).toFixed(1) + ' KB' }];
+		if ('filterBudget' in grid) grid.filterBudget = Infinity;
+		grid.rows = rows; settle();
+		let body = grid._body;
+		for (let i = 0; i < 30; i++) { body.scrollY = i * 3333 * 20; frame(); }
+		record('grid 1M rows × 6 columns: scroll 1 px a frame', median(300, i => { body.scrollY = 50000 + i; frame(); }));
+		record('grid 1M rows × 6 columns: scroll 3 rows a frame', median(300, i => { body.scrollY = 1000 + i * 60; frame(); }));
+		record('grid 1M rows × 6 columns: jump a page a frame', median(300, i => { body.scrollY = 100000 + i * 2000; frame(); }));
+		record('grid: quads in a frame', r.stats.quads, 'quads');
+		record('grid: idle frame', median(300, () => frame()));
+		record('grid: hover moves from row to row', median(200, i => { canvas.inputMouseMoved(400, 100 + (i % 30) * 20, 0, 0); frame(); }));
+		record('grid 1M rows × 6 columns: sort by a number column', time(() => { grid.sortBy('size'); settle(); }));
+		record('grid 1M rows × 6 columns: sort by a text column', time(() => { grid.sortBy('name'); settle(); }));
+		grid.sortBy('name', 0); settle();
+		record('grid 1M rows × 6 columns: text filter "shader"', time(() => { grid.filter = 'shader'; settle(); }));
+		clear();
+
+		// --- many columns
+		grid = new G.DataGrid(canvas);
+		grid.dock = G.Pos.Fill;
+		grid.columns = Array.from({ length: 1000 }, (_, c) => ({ title: 'col ' + c, get: i => `r${i}c${c}`, width: 90 }));
+		grid.rows = Array.from({ length: 100000 }, (_, i) => i);
+		settle();
+		body = grid._body;
+		for (let i = 0; i < 10; i++) { body.scrollY = i * 4000; frame(); }
+		record('grid 1,000 columns: vertical scroll frame', median(100, i => { body.scrollY = 1000 + i * 60; frame(); }));
+		record('grid 1,000 columns: horizontal scroll frame', median(100, i => { body.scrollX = 10 + i * 30; frame(); }));
+		clear();
+
+		// --- logs of long lines
+		for (const len of [120, 2000, 20000]) {
+			const log = new G.Console(canvas);
+			log.dock = G.Pos.Fill;
+			log.maxEntries = 200000;
+			const word = i => 'k' + (i * 2654435761 % 99991).toString(36);
+			for (let i = 0; i < 20000; i++) { let s = `#${i} `, k = 0; while (s.length < len) s += word(i + k++) + '=' + (i * k % 1000) + ' '; log.log(s); }
+			settle();
+			const list = log._list;
+			for (let i = 0; i < 10; i++) { list.scrollY = i * 4000; frame(); }
+			record(`console, lines of ${len} characters: scroll 1 px a frame`, median(100, i => { list.scrollY = 3000 + i; frame(); }));
+			record(`console, lines of ${len} characters: scroll 3 lines a frame`, median(100, i => { list.scrollY = 2000 + i * 54; frame(); }));
+			clear();
+		}
+
+		// --- text
+		const words = ['probe', 'volume', 'rebuilt', 'texture', 'shader', 'compile', 'failed', 'line', 'frame', 'tick', 'loaded', 'scene', 'in', 'ms', 'roughness'];
+		const strings = Array.from({ length: 20000 }, (_, i) => Array.from({ length: 8 }, (_, k) => words[(i * 7 + k * 13) % words.length]).join(' ') + ' ' + i);
+		const chars = strings.reduce((n, s) => n + s.length, 0);
+		for (const s of strings) r.measureText(font, s);
+		record('measure text, strings seen before: per character', time(() => { for (const s of strings) r.measureText(font, s); }) * 1e6 / chars, 'ns');
+		const fresh = strings.map((s, i) => s + '~' + i);
+		record('measure text, new strings: per character', time(() => { for (const s of fresh) r.measureText(font, s); }) * 1e6 / chars, 'ns');
+		// one screen of text: 60 lines of ~120 characters
+		const screen = Array.from({ length: 60 }, (_, i) => strings[i] + ' ' + strings[i + 60]);
+		const glyphs = screen.reduce((n, s) => n + s.replace(/ /g, '').length, 0);
+		open(); for (const s of screen) r.renderText(font, 10, 10, s); r.end();
+		record('draw a screen of text (60 lines × 120 characters): per glyph', median(50, () => { open(); let y = 0; for (const s of screen) r.renderText(font, 10, 10 + (y += 16), s); r.end(); }) * 1e6 / glyphs, 'ns');
+		open(); for (const s of strings.slice(0, 360)) r.renderText(font, 10, 10, s);
+		record('hand 16,500 glyphs to the GPU (end of frame)', time(() => r.end()));
+		record('  bytes of instance data for them', (r.stats.bytes ?? r.stats.quads * 96) / 1024, 'KB');
+		const long = strings.slice(0, 250).join(' | ');
+		record(`a ${long.length}-character line clipped to 300 px: per draw`, median(50, () => { open(); r.pushClip(); r.clipTo(0, 0, 300, 20); for (let i = 0; i < 20; i++) r.renderText(font, 4, 2, long); r.popClip(); r.end(); }) / 20);
+		const cjk = Array.from({ length: 1000 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+		record('first use of 1,000 new glyphs: per glyph', time(() => { open(); r.renderText(font, 10, 10, cjk); r.end(); }) * 1000 / 1000, 'µs');
+		record('  the same 1,000 at another subpixel offset: per glyph', time(() => { open(); r.renderText(font, 10.4, 10, cjk); r.end(); }) * 1000 / 1000, 'µs');
+		return results;
+	};
+	globalThis.ready = true;
+} catch (error) {
+	globalThis.startupError = String(error.stack || error);
+}
+</script>
+</body>
+</html>
