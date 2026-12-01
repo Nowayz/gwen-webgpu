@@ -19,6 +19,13 @@ const KEY_HANDLERS = {
 	[Key.Escape]: 'onKeyEscape', [Key.PageUp]: 'onKeyPageUp', [Key.PageDown]: 'onKeyPageDown',
 };
 
+// Sides of the clip rectangle, for Renderer.noteClipped().
+const CLIP_LEFT = 1, CLIP_TOP = 2, CLIP_RIGHT = 4, CLIP_BOTTOM = 8, CLIP_ALL = 15;
+/** From this many children on, those outside the clip are skipped before they are asked to draw. */
+const CULL_FROM = 24;
+/** Room, in pixels, for what a control draws outside its own bounds. */
+const CULL_MARGIN = 64;
+
 /**
  * The root of the control hierarchy (Gwen::Controls::Base).
  *
@@ -73,7 +80,11 @@ export class Base extends Listener {
 		this._opacity = 1;
 		this._toolTip = null;
 		this._needsLayout = true;
+		/** Something below this control needs layout (or this one a visit): see recurseLayout(). */
+		this._layoutBelow = true;
 		this._paintStamp = ++State.paintStamp;
+		/** Stamp of the last redraw(): renderings of anything below made before it are void. */
+		this._forceStamp = 0;
 		this._cacheToTexture = false;
 		this._dragPackage = null;
 		this._accelerators = null;
@@ -198,6 +209,7 @@ export class Base extends Listener {
 		child._actualParent = this;
 		child.#setCanvas(this._canvas);
 		this._touch();
+		Base.#flagLayout(this);
 		this.onChildAdded(child);
 	}
 
@@ -208,6 +220,7 @@ export class Base extends Listener {
 		const i = this.children.indexOf(child);
 		if (i >= 0) this.children.splice(i, 1);
 		this._touch();
+		Base.#flagLayout(this);
 		this.onChildRemoved(child);
 		this._markDirty();
 	}
@@ -350,9 +363,15 @@ export class Base extends Listener {
 
 	onBoundsChanged(_oldX, _oldY, oldW, oldH) {
 		this._parent?.onChildBoundsChanged(this);
-		if (this._w !== oldW || this._h !== oldH) this.invalidate();
 		this._renderBounds.set(0, 0, this._w, this._h);
-		this.redraw();
+		if (this._w !== oldW || this._h !== oldH) {
+			this.invalidate();
+			this.redraw();
+		} else {
+			// Only moved: what it looks like is unchanged, so its rendering can be reused at
+			// the new place (scrolling). What contains it has to be drawn again.
+			(this._actualParent ?? this._parent)?._markDirty();
+		}
 	}
 
 	onChildBoundsChanged(_child) {}
@@ -428,7 +447,11 @@ export class Base extends Listener {
 		const kids = this.children;
 		for (let i = kids.length - 1; i >= 0; i--) {
 			const child = kids[i];
-			const found = child.getControlAt(x - child._x, y - child._y, onlyIfMouseEnabled);
+			const cx = x - child._x, cy = y - child._y;
+			// The test every control starts with, made here for the ones that have not changed it:
+			// among thousands of children, the point is in very few.
+			if ((cx < 0 || cy < 0 || cx >= child._w || cy >= child._h) && child.getControlAt === Base.prototype.getControlAt) continue;
+			const found = child.getControlAt(cx, cy, onlyIfMouseEnabled);
 			if (found) return found;
 		}
 		return onlyIfMouseEnabled && !this.mouseInputEnabled ? null : this;
@@ -467,13 +490,25 @@ export class Base extends Listener {
 	 * costs no frames.
 	 */
 	_touch() {
+		// What contains it may arrange itself by where its children are and how big.
+		Base.#flagLayout(this._actualParent ?? this._parent);
 		const canvas = this._canvas;
 		if (canvas && !canvas._layoutWanted && this.visible) canvas._layoutWanted = true;
+	}
+
+	/**
+	 * Marks `from` and everything above it as having something for the next layout pass to
+	 * visit. Whatever is marked has all its ancestors marked, so this stops at the first one
+	 * that already is: a control invalidated every frame costs one step, not the tree's depth.
+	 */
+	static #flagLayout(from) {
+		for (let c = from; c && !c._layoutBelow; c = c._actualParent ?? c._parent) c._layoutBelow = true;
 	}
 
 	/** Asks for layout() to run again on this control. */
 	invalidate() {
 		this._needsLayout = true;
+		Base.#flagLayout(this._actualParent ?? this._parent);
 		this._markDirty();
 		// Routine invalidations issued from inside a layout pass only take effect
 		// if something really changes (see _touch), which keeps layout from looping.
@@ -516,23 +551,35 @@ export class Base extends Listener {
 		this._innerBounds.set(x, y, w, h);
 	}
 
-	recurseLayout(skin) {
+	/**
+	 * One layout pass over this control and what is in it.
+	 *
+	 * Only what has reason to change is visited: a control that was invalidated, one with
+	 * something invalidated inside it, and the children of a control whose own layout() ran
+	 * (`forced`). The rest, which is nearly everything in a large interface where one label
+	 * changed, is left exactly as it is: its layout depends on its own size and contents,
+	 * and a control that reads anything else in layout must be invalidated when that changes.
+	 * @param {import('../skin/Skin.js').Skin} skin
+	 * @param {boolean} [forced] the parent's layout() ran in this pass
+	 */
+	recurseLayout(skin, forced = false) {
 		if (this._skin) skin = this._skin;
 		if (this._hidden) return;
-		if (this._needsLayout) {
+		const ran = this._needsLayout;
+		if (!ran && !forced && !this._layoutBelow && !State.fullLayout) return;
+		// Cleared before anything runs: what is invalidated from here on sets it again.
+		this._layoutBelow = false;
+		if (ran) {
 			this._needsLayout = false;
 			this.#measureInner();
 			this.layout(skin);
 		}
+		const visit = ran || State.fullLayout;
 
 		const pad = this._padding, kids = this.children;
 		let bx = pad.left, by = pad.top;
 		let bw = this._w - pad.left - pad.right, bh = this._h - pad.top - pad.bottom;
 		let fill = false;
-
-		// Tab order follows layout order (see Canvas.focusNext).
-		const canvas = this._canvas;
-		if (canvas?._inLayout && this._tabable && !this._disabled) canvas._tabList.push(this);
 
 		for (let i = 0; i < kids.length; i++) {
 			const child = kids[i];
@@ -560,7 +607,7 @@ export class Base extends Listener {
 				child.setBounds(bx + m.left, by + bh - child._h - m.bottom, bw - m.left - m.right, child._h);
 				bh -= child._h + m.bottom + m.top;
 			}
-			child.recurseLayout(skin);
+			child.recurseLayout(skin, visit);
 		}
 
 		this._innerBounds.set(bx, by, bw, bh);
@@ -571,7 +618,7 @@ export class Base extends Listener {
 				if (!(child._dock & Pos.Fill) || child._hidden) continue;
 				const m = child._margin;
 				child.setBounds(bx + m.left, by + m.top, bw - m.left - m.right, bh - m.top - m.bottom);
-				child.recurseLayout(skin);
+				child.recurseLayout(skin, visit);
 			}
 		}
 
@@ -607,11 +654,14 @@ export class Base extends Listener {
 		const r = skin.renderer;
 		// Nothing below this control changed since last frame: copy last frame's output.
 		if (r.replay?.(this)) return;
+		const forced = State.forced;
+		if (this._forceStamp > forced) State.forced = this._forceStamp;
 		const token = r.beginRecord?.(this);
 		this.think();
 		if (this._cacheToTexture && r.cacheToTexture) this.#renderCached(skin, r);
 		else this.renderRecursive(skin, r);
 		if (token) r.endRecord(this, token);
+		State.forced = forced;
 	}
 
 	renderRecursive(skin, r = skin.renderer) {
@@ -630,6 +680,8 @@ export class Base extends Listener {
 			this.renderFocus(skin);
 		} else {
 			r.popClip();
+			// Nothing of it was drawn because of where the clip is.
+			r.noteClipped(CLIP_ALL);
 		}
 		r.setRenderOffset(ox, oy);
 		if (fade) r.popOpacity();
@@ -651,10 +703,28 @@ export class Base extends Listener {
 	}
 
 	#renderChildren(skin) {
-		const kids = this.children;
-		for (let i = 0; i < kids.length; i++) {
-			if (!kids[i]._hidden) kids[i].doRender(skin);
+		const kids = this.children, n = kids.length;
+		if (n < CULL_FROM) {
+			for (let i = 0; i < n; i++) if (!kids[i]._hidden) kids[i].doRender(skin);
+			return;
 		}
+		// Many children (the content of a scroll area): those outside the clip are passed over
+		// here, without the calls it takes for each to find that out for itself. The margin is
+		// for what a control draws outside its bounds: shadows, focus rings.
+		const r = skin.renderer;
+		const x0 = r.clipX - r.offsetX - CULL_MARGIN, y0 = r.clipY - r.offsetY - CULL_MARGIN;
+		const x1 = x0 + r.clipW + CULL_MARGIN * 2, y1 = y0 + r.clipH + CULL_MARGIN * 2;
+		let sides = 0;
+		for (let i = 0; i < n; i++) {
+			const c = kids[i];
+			if (c._hidden) continue;
+			if (c.shouldClip) {
+				const side = (c._x + c._w <= x0 ? CLIP_LEFT : 0) | (c._y + c._h <= y0 ? CLIP_TOP : 0) | (c._x >= x1 ? CLIP_RIGHT : 0) | (c._y >= y1 ? CLIP_BOTTOM : 0);
+				if (side) { sides |= side; continue; }
+			}
+			c.doRender(skin);
+		}
+		if (sides) r.noteClipped(sides);
 	}
 
 	/** Re-renders the cached image only when something inside changed, then draws it as one quad. */
@@ -681,18 +751,18 @@ export class Base extends Listener {
 		if (fade) r.popOpacity();
 	}
 
-	/** Requests a repaint of this control and everything in it. */
+	/**
+	 * Requests a repaint of this control and everything in it. The cost does not depend on
+	 * how much is in it: the control records the request, and what is inside finds it there
+	 * when it is next drawn (State.forced).
+	 */
 	redraw() {
 		this.updateColours();
 		const stamp = ++State.paintStamp;
-		this.#stampSubtree(stamp);
+		this._paintStamp = stamp;
+		this._forceStamp = stamp;
 		// While hidden nothing of it is on screen: the rest of the canvas is unchanged.
 		if (this.visible) this.#stampAncestors(stamp);
-	}
-
-	#stampSubtree(stamp) {
-		this._paintStamp = stamp;
-		for (const child of this.children) child.#stampSubtree(stamp);
 	}
 
 	// The physical chain (_actualParent) includes inner panels, which the logical one skips.
@@ -759,6 +829,7 @@ export class Base extends Listener {
 		if (this._hidden === hidden) return;
 		this._hidden = hidden;
 		this._needsLayout = true;
+		Base.#flagLayout(this._actualParent ?? this._parent);
 		this.redraw();
 		// Showing or hiding changes what surrounds the control, whichever way it went.
 		const parent = this._actualParent ?? this._parent, canvas = this._canvas;

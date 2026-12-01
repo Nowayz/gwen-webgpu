@@ -261,6 +261,14 @@ export class Renderer {
 
 	get clipRegionVisible() { return this.clipW > 0 && this.clipH > 0; }
 
+	/**
+	 * Tells the renderer that something was left undrawn because it lies beyond the given
+	 * sides of the current clip rectangle (1 left, 2 top, 4 right, 8 bottom). Drawing code
+	 * that skips what is out of sight must call this: a renderer that reuses last frame's
+	 * output for content that has only moved needs to know that the content was incomplete.
+	 */
+	noteClipped(_sides) {}
+
 	pushClip() { this.#clipStack.push(this.clipX, this.clipY, this.clipW, this.clipH); }
 	popClip() {
 		const s = this.#clipStack;

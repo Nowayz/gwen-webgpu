@@ -663,7 +663,12 @@ export class WebGPURenderer extends Renderer {
 		const f = this.scale * this.pixelRatio;
 		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
 		const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
-		if (x1 <= cx0 || y1 <= cy0 || x0 >= cx1 || y0 >= cy1 || x1 <= x0 || y1 <= y0) return;
+		if (x1 <= x0 || y1 <= y0) return;
+		if (x0 < cx0 || y0 < cy0 || x1 > cx1 || y1 > cy1) {
+			// Cut by the clip rectangle, or outside it altogether: whoever is recording learns which side.
+			this.#noteCut((x0 < cx0 ? 1 : 0) | (y0 < cy0 ? 2 : 0) | (x1 > cx1 ? 4 : 0) | (y1 > cy1 ? 8 : 0), cx0, cy0, cx1, cy1);
+			if (x1 <= cx0 || y1 <= cy0 || x0 >= cx1 || y0 >= cy1) return;
+		}
 
 		const o = this.opacity;
 		if (o < 1) {
@@ -687,6 +692,10 @@ export class WebGPURenderer extends Renderer {
 			x1 = x0 + w * p1; x0 += w * p0;
 			y1 = y0 + h * q1; y0 += h * q0;
 		}
+		if (x0 < this.#bx0) this.#bx0 = x0;
+		if (y0 < this.#by0) this.#by0 = y0;
+		if (x1 > this.#bx1) this.#bx1 = x1;
+		if (y1 > this.#by1) this.#by1 = y1;
 
 		this.#reserve(1);
 		const i = this.#count * W, F = this.#cur.f32, U = this.#cur.u32;
@@ -722,6 +731,12 @@ export class WebGPURenderer extends Renderer {
 
 	#recStack = [];
 	#replayed = 0;
+	// Bounds, in device pixels, of what the record being made has drawn so far.
+	#bx0 = Infinity;
+	#by0 = Infinity;
+	#bx1 = -Infinity;
+	#by1 = -Infinity;
+	#boundsStack = [];
 
 	/** @internal Starts recording the instances `control` emits. */
 	beginRecord(control) {
@@ -733,8 +748,12 @@ export class WebGPURenderer extends Renderer {
 		rec.batchIndex = this.#batches.length - 1;
 		rec.valid = true;
 		rec.children.length = 0;
+		rec.cut = 0;
 		this.#context(rec);
 		this.#recStack.push(rec);
+		this.#boundsStack.push(this.#bx0, this.#by0, this.#bx1, this.#by1);
+		this.#bx0 = this.#by0 = Infinity;
+		this.#bx1 = this.#by1 = -Infinity;
 		return rec;
 	}
 
@@ -743,6 +762,13 @@ export class WebGPURenderer extends Renderer {
 		this.#recStack.pop();
 		rec.end = this.#count;
 		rec.frame = this.#frame;
+		rec.bx0 = this.#bx0; rec.by0 = this.#by0; rec.bx1 = this.#bx1; rec.by1 = this.#by1;
+		// What it drew is part of what its parent drew.
+		const saved = this.#boundsStack;
+		this.#by1 = Math.max(saved.pop(), rec.by1);
+		this.#bx1 = Math.max(saved.pop(), rec.bx1);
+		this.#by0 = Math.min(saved.pop(), rec.by0);
+		this.#bx0 = Math.min(saved.pop(), rec.bx0);
 		// The batch runs the record's instances belong to, in order.
 		const segments = (rec.segments ??= []);
 		segments.length = 0;
@@ -756,28 +782,91 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	#context(rec) {
+		const f = this.scale * this.pixelRatio;
 		rec.ox = this.offsetX; rec.oy = this.offsetY;
 		rec.cx = this.clipX; rec.cy = this.clipY; rec.cw = this.clipW; rec.ch = this.clipH;
+		// The same rectangle as #emit clips to.
+		rec.dx0 = Math.round(this.clipX * f); rec.dy0 = Math.round(this.clipY * f);
+		rec.dx1 = Math.round((this.clipX + this.clipW) * f); rec.dy1 = Math.round((this.clipY + this.clipH) * f);
 		rec.opacity = this.opacity;
-		rec.f = this.scale * this.pixelRatio;
+		rec.f = f;
 		rec.gen = this.#generation;
 	}
 
-	/** @internal Copies the instances of an unchanged subtree from the previous frame. */
+	/**
+	 * Something was cut off, or left out, at the given sides (1 left, 2 top, 4 right, 8 bottom)
+	 * of the clip rectangle [cx0, cy0, cx1, cy1]. Every record being made whose own clip
+	 * rectangle has that edge is marked: its content depends on where it lies relative to
+	 * that edge, so it cannot simply be moved along that axis. A record further out with a
+	 * wider clip is not affected: the edge that did the cutting moves with its content.
+	 */
+	#noteCut(sides, cx0, cy0, cx1, cy1) {
+		const stack = this.#recStack;
+		for (let i = stack.length - 1; i >= 0 && sides; i--) {
+			const rec = stack[i];
+			if ((sides & 1) && cx0 !== rec.dx0) sides &= ~1;
+			if ((sides & 2) && cy0 !== rec.dy0) sides &= ~2;
+			if ((sides & 4) && cx1 !== rec.dx1) sides &= ~4;
+			if ((sides & 8) && cy1 !== rec.dy1) sides &= ~8;
+			rec.cut |= sides;
+		}
+	}
+
+	noteClipped(sides) {
+		if (!this.#recStack.length) return;
+		const f = this.scale * this.pixelRatio;
+		this.#noteCut(sides, Math.round(this.clipX * f), Math.round(this.clipY * f), Math.round((this.clipX + this.clipW) * f), Math.round((this.clipY + this.clipH) * f));
+	}
+
+	/**
+	 * @internal Copies the instances of an unchanged subtree from the previous frame.
+	 *
+	 * Unchanged and in the same place under the same clip, the copy is exact. A subtree that
+	 * has only moved (scrolling) is copied too, with its quads shifted, when that gives what
+	 * drawing it again would: the move is a whole number of device pixels, and along each
+	 * axis either nothing was cut by the clip before and nothing would be now, or the
+	 * subtree did not move along that axis and the clip's edges on it are where they were.
+	 */
 	replay(control) {
 		const rec = control._replay;
 		if (!rec || rec.renderer !== this || !rec.valid || rec.frame !== this.#frame - 1 || this.#targetStack.length) return false;
-		if (control._paintStamp > rec.stamp || rec.gen !== this.#generation) return false;
-		if (rec.ox !== this.offsetX || rec.oy !== this.offsetY || rec.opacity !== this.opacity || rec.f !== this.scale * this.pixelRatio) return false;
-		if (rec.cx !== this.clipX || rec.cy !== this.clipY || rec.cw !== this.clipW || rec.ch !== this.clipH) return false;
+		if (control._paintStamp > rec.stamp || State.forced > rec.stamp || rec.gen !== this.#generation) return false;
+		const f = this.scale * this.pixelRatio;
+		if (rec.opacity !== this.opacity || rec.f !== f) return false;
+		const dx = this.offsetX - rec.ox, dy = this.offsetY - rec.oy;
+		let sx = 0, sy = 0, moved = false;
+		if (dx !== 0 || dy !== 0 || rec.cx !== this.clipX || rec.cy !== this.clipY || rec.cw !== this.clipW || rec.ch !== this.clipH) {
+			sx = dx * f; sy = dy * f;
+			if (!Number.isInteger(sx) || !Number.isInteger(sy)) return false;
+			const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
+			const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
+			if (rec.cut & 5) { if (sx !== 0 || rec.dx0 !== cx0 || rec.dx1 !== cx1) return false; }
+			else if (rec.bx0 + sx < cx0 || rec.bx1 + sx > cx1) return false;
+			if (rec.cut & 10) { if (sy !== 0 || rec.dy0 !== cy0 || rec.dy1 !== cy1) return false; }
+			else if (rec.by0 + sy < cy0 || rec.by1 + sy > cy1) return false;
+			moved = true;
+		}
 		const n = rec.end - rec.start, start = this.#count;
 		if (n > 0) {
 			this.#reserve(n);
-			this.#cur.f32.set(this.#prev.f32.subarray(rec.start * W, rec.end * W), start * W);
+			const F = this.#cur.f32;
+			F.set(this.#prev.f32.subarray(rec.start * W, rec.end * W), start * W);
+			if (sx !== 0 || sy !== 0) {
+				for (let i = start * W, end = (start + n) * W; i < end; i += W) {
+					F[i] += sx; F[i + 1] += sy; F[i + 2] += sx; F[i + 3] += sy;
+				}
+			}
 			const s = rec.segments;
 			for (let i = 0; i < s.length; i += 3) this.#append(s[i], s[i + 1], s[i + 2]);
 		}
+		if (moved) this.#shift(rec, dx, dy, sx, sy, true);
 		this.#relocate(rec, start - rec.start);
+		// As if it had been drawn here: its bounds and cuts count for the records around it.
+		if (rec.bx0 < this.#bx0) this.#bx0 = rec.bx0;
+		if (rec.by0 < this.#by0) this.#by0 = rec.by0;
+		if (rec.bx1 > this.#bx1) this.#bx1 = rec.bx1;
+		if (rec.by1 > this.#by1) this.#by1 = rec.by1;
+		if (rec.cut) this.#noteCut(rec.cut, rec.dx0, rec.dy0, rec.dx1, rec.dy1);
 		this.#replayed += n;
 		this.#recStack.at(-1)?.children.push(rec);
 		return true;
@@ -788,6 +877,22 @@ export class WebGPURenderer extends Renderer {
 		rec.end += delta;
 		rec.frame = this.#frame;
 		for (const child of rec.children) this.#relocate(child, delta);
+	}
+
+	/**
+	 * Moves what a record remembers of where it was drawn. The record itself takes the
+	 * renderer's present state; those inside it move rigidly with it (along an axis on which
+	 * a record was cut, the move is zero).
+	 */
+	#shift(rec, dx, dy, sx, sy, top) {
+		if (top) {
+			this.#context(rec);
+		} else {
+			rec.ox += dx; rec.oy += dy; rec.cx += dx; rec.cy += dy;
+			rec.dx0 += sx; rec.dx1 += sx; rec.dy0 += sy; rec.dy1 += sy;
+		}
+		rec.bx0 += sx; rec.bx1 += sx; rec.by0 += sy; rec.by1 += sy;
+		for (const child of rec.children) this.#shift(child, dx, dy, sx, sy, false);
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -804,6 +909,7 @@ export class WebGPURenderer extends Renderer {
 		this.#batch = null;
 		this.#frameTargets.length = 0;
 		this.#recStack.length = 0;
+		this.#boundsStack.length = 0;
 		this.#replayed = 0;
 	}
 
@@ -1264,7 +1370,7 @@ export class WebGPURenderer extends Renderer {
 		const target = this.#caches.get(control);
 		if (!target) return false;
 		const f = this.scale * this.pixelRatio;
-		return control._paintStamp <= target.stamp && target.width === Math.max(1, Math.ceil(control.width * f)) && target.height === Math.max(1, Math.ceil(control.height * f));
+		return control._paintStamp <= target.stamp && State.forced <= target.stamp && target.width === Math.max(1, Math.ceil(control.width * f)) && target.height === Math.max(1, Math.ceil(control.height * f));
 	}
 
 	/** Redirects drawing into the cache of `control`, with the control's top-left at the origin. */

@@ -17,6 +17,17 @@ export const State = {
 	 * counter value at which the cache was made.
 	 */
 	paintStamp: 1,
+	/**
+	 * While a canvas is being drawn: the newest redraw() stamp among the ancestors of the
+	 * control being drawn. A rendering recorded before it is void, which is how redraw()
+	 * reaches a whole subtree without visiting it.
+	 */
+	forced: 0,
+	/**
+	 * Lay out every visible control on every pass, as GWEN did, instead of only what was
+	 * invalidated. For checking that the two agree (tools/fuzz.mjs --verify-layout).
+	 */
+	fullLayout: false,
 };
 
 /**

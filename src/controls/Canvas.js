@@ -1,4 +1,4 @@
-import { Color, Key, acceleratorKey } from '../core/types.js';
+import { Color, Key, Pos, acceleratorKey } from '../core/types.js';
 import { State } from '../core/State.js';
 import { Anim } from '../core/Anim.js';
 import { Input } from '../input/Input.js';
@@ -27,8 +27,6 @@ export class Canvas extends Base {
 		this._inLayout = false;
 		this._scale = 1;
 		this._deleteSet = new Set();
-		/** Tabable controls in layout order; rebuilt by every layout pass. */
-		this._tabList = [];
 		this._menuReturnFocus = null;
 		this.backgroundColor = new Color(255, 255, 255, 255);
 		this.drawBackground = false;
@@ -124,10 +122,9 @@ export class Canvas extends Base {
 		while (this._layoutWanted && this.layoutPasses < MAX_LAYOUT_PASSES) {
 			this._layoutWanted = false;
 			this.layoutPasses++;
-			this._tabList = [];
 			this._inLayout = true;
 			try {
-				this.recurseLayout(this._skin);
+				this.recurseLayout(this._skin, true);
 			} finally {
 				this._inLayout = false;
 			}
@@ -146,6 +143,7 @@ export class Canvas extends Base {
 		const skin = this._skin, r = skin.renderer;
 		this._needsRedraw = false;
 		r.scale = this._scale;
+		State.forced = 0;
 		r.begin();
 		this.doLayout();
 		r.setClipRegion(0, 0, this._w, this._h);
@@ -195,9 +193,26 @@ export class Canvas extends Base {
 	get tabOrder() {
 		// A modal window (or an open popup) keeps the keyboard to itself.
 		const modal = this.children.findLast(c => (c.isModal || c.isPopup) && !c.hidden);
-		const list = this._tabList.filter(c => c.visible && !c.disabled && (!modal || modal.contains(c)));
+		const list = this.#tabables(modal ?? this, []).filter(c => !c.disabled);
 		const ranked = list.filter(c => c.tabIndex > 0).sort((a, b) => a.tabIndex - b.tabIndex);
 		return [...ranked, ...list.filter(c => c.tabIndex <= 0)];
+	}
+
+	/**
+	 * Tabable controls in `root` that show, in the order layout visits them: a control before
+	 * its children, and children that fill their parent after its other children. Gathered
+	 * when Tab is pressed, not kept up to date by every layout pass.
+	 */
+	#tabables(root, out) {
+		if (root._hidden) return out;
+		if (root._tabable && !root._disabled) out.push(root);
+		const kids = root.children;
+		let fill = false;
+		for (const child of kids) {
+			if (child._dock & Pos.Fill) fill = true; else this.#tabables(child, out);
+		}
+		if (fill) for (const child of kids) if (child._dock & Pos.Fill) this.#tabables(child, out);
+		return out;
 	}
 
 	/** The control Tab would move to. */

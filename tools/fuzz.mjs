@@ -2,17 +2,22 @@
 // nothing throws, that focus, hover and capture never point at deleted controls, and that the
 // canvas settles (no layout, no redraw) once the input stops.
 //
-//     node tools/fuzz.mjs [seed] [runs] [steps per run] [page name]
+//     node tools/fuzz.mjs [seed] [runs] [steps per run] [page name] [--verify-layout]
 //
 // Each run picks a page of the demo; a problem is reported with its seed, which replays it.
+//
+// --verify-layout also checks, after every step, that laying out only what was invalidated
+// (what the library does) left every control where laying out everything would have put it.
 import * as G from '../src/index.js';
 import { UnitTest } from '../demo/unittest.js';
 const { Key, State, Input, Platform } = G;
 
 function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
-const seed0 = Number(process.argv[2] ?? 1), runs = Number(process.argv[3] ?? 60), steps = Number(process.argv[4] ?? 300);
-const only = process.argv[5];
+const args = process.argv.slice(2).filter(a => !a.startsWith('--'));
+const verifyLayout = process.argv.includes('--verify-layout');
+const seed0 = Number(args[0] ?? 1), runs = Number(args[1] ?? 60), steps = Number(args[2] ?? 300);
+const only = args[3];
 const problems = new Map();
 const seen = { hovered: new Set(), focused: new Set(), prints: 0, pages: new Set() };
 const note = (kind, detail) => { const k = `${kind}: ${detail}`; problems.set(k, (problems.get(k) ?? 0) + 1); };
@@ -58,6 +63,24 @@ for (let run = 0; run < runs; run++) {
 		guard('frame', () => frame());
 		if (rand() < 0.1) guard('frames', () => { for (let i = 0; i < 4; i++) frame(); });
 		if (rand() < 0.2) await new Promise(r => setImmediate(r));
+		if (verifyLayout && !canvas._layoutWanted) guard('verify', () => {
+			const before = new Map();
+			const bounds = c => `${c.x},${c.y} ${c.width}×${c.height}`;
+			const visit = (c, f) => { if (c.hidden) return; f(c); for (const k of c.children) visit(k, f); };
+			visit(canvas, c => before.set(c, bounds(c)));
+			State.fullLayout = true;
+			canvas._layoutWanted = true;
+			try { canvas.doLayout(); } finally { State.fullLayout = false; }
+			let reported = 0;
+			visit(canvas, c => {
+				const was = before.get(c);
+				if (was !== undefined && was !== bounds(c) && reported++ < 2) {
+					const path = [];
+					for (let p = c; p && path.length < 4; p = p.parent) path.unshift(p.typeName);
+					note(`layout-differs[${page}]`, `${path.join(' > ')}: ${was} should be ${bounds(c)}, after ${log.slice(-3).join(' > ')} (seed ${seed})`);
+				}
+			});
+		});
 		// Invariants.
 		if (State.hoveredControl) seen.hovered.add(State.hoveredControl.typeName);
 		if (State.keyboardFocus) seen.focused.add(State.keyboardFocus.typeName);
