@@ -38,6 +38,8 @@ skin and theme switching) or the [three.js overlay demo](demo/three.html).
 
 ## Over a three.js scene
 
+![GWEN overlay with scene controls, a live texture preview, and a console over a three.js scene](docs/screenshots/three-overlay.png)
+
 ```js
 const renderer = new THREE.WebGPURenderer();
 await renderer.init();
