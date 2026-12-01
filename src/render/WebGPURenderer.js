@@ -1375,10 +1375,16 @@ export class WebGPURenderer extends Renderer {
 	 * glyphs inside the clip rectangle instead of walking the string to find them.
 	 * Scripts that need shaping are not laid out glyph by glyph: for those `run` is set.
 	 */
-	#shape(fd, text) {
+	#shape(fd, text, full = true) {
 		let shape = fd.shapes.get(text);
-		if (shape) return shape;
-		shape = fd.oldShapes.get(text) ?? (COMPLEX.test(text) ? { run: true, advance: this.#run(fd, text).advance } : this.#layout(fd, text));
+		if (shape && (!full || shape.glyphs || shape.run)) return shape;
+		shape = fd.oldShapes.get(text);
+		if (!shape || (full && !shape.glyphs && !shape.run)) {
+			shape = COMPLEX.test(text) ? { run: true, advance: this.#run(fd, text).advance }
+				: full ? this.#layout(fd, text)
+				// Measuring wants the width and nothing else: the positions are worked out if the text is ever drawn.
+				: { run: false, count: 0, glyphs: null, pens: null, index: null, advance: this.#width(fd, text) };
+		}
 		if (fd.shapes.size >= SHAPE_CACHE_ENTRIES || fd.shapeChars > SHAPE_CACHE_CHARS) {
 			fd.oldShapes = fd.shapes;
 			fd.shapes = new Map();
@@ -1408,9 +1414,22 @@ export class WebGPURenderer extends Renderer {
 		return { run: false, count, glyphs, pens, index, advance: pen };
 	}
 
+	/** The kerned width of `text`, in device pixels. */
+	#width(fd, text) {
+		let pen = 0, prev = -1;
+		for (let i = 0, n = text.length; i < n; i++) {
+			const cp = text.codePointAt(i);
+			if (prev >= 0) pen += this.#kern(fd, prev, cp);
+			pen += this.#glyph(fd, cp).advance;
+			prev = cp;
+			if (cp > 0xffff) i++;
+		}
+		return pen;
+	}
+
 	measureText(font, text) {
 		const fd = this.#fontData(font), f = this.scale * this.pixelRatio;
-		const width = text ? this.#shape(fd, text).advance : 0;
+		const width = text ? this.#shape(fd, text, false).advance : 0;
 		return new Point(Math.ceil(width / f) + (text.length ? 1 : 0), Math.ceil(fd.height / f));
 	}
 

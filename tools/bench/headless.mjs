@@ -22,9 +22,11 @@ const record = (name, value, unit = 'ms') => {
 	results[name] = { value: +value.toPrecision(4), unit };
 	console.log(`  ${name.padEnd(62)} ${String(+value.toPrecision(3)).padStart(9)} ${unit}`);
 };
+const canvases = [];
 const makeCanvas = (w = 1000, h = 800) => {
 	const canvas = new G.Canvas(new G.FlatSkin(new G.Renderer(), 'dark'));
 	canvas.setSize(w, h);
+	canvases.push(canvas);
 	return canvas;
 };
 const frame = canvas => { canvas.doThink(); if (canvas.needsRedraw) canvas.renderCanvas(); };
@@ -34,7 +36,14 @@ const time = f => { const t = performance.now(); f(); return performance.now() -
 const median = (n, f) => { const ts = []; for (let i = 0; i < n; i++) ts.push(time(() => f(i))); ts.sort((a, b) => a - b); return ts[n >> 1]; };
 const heapMB = () => { globalThis.gc?.(); return process.memoryUsage().heapUsed / 1048576; };
 const count = c => { let n = 1; for (const k of c.children) n += count(k); return n; };
-const section = (name, f) => { if (only && !only.includes(name)) return; console.log(name); f(); };
+const section = (name, f) => {
+	if (only && !only.includes(name)) return;
+	console.log(name);
+	f();
+	// Nothing of one section is left running in the next (animations are global: a panel that polls would tax every later frame).
+	for (const canvas of canvases.splice(0)) canvas.dispose();
+	G.Anim.think?.();
+};
 
 section('list', () => {
 	for (const n of [1e6, 1e8, 1e10]) {

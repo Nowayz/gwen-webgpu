@@ -86,10 +86,14 @@ try {
 		const words = ['probe', 'volume', 'rebuilt', 'texture', 'shader', 'compile', 'failed', 'line', 'frame', 'tick', 'loaded', 'scene', 'in', 'ms', 'roughness'];
 		const strings = Array.from({ length: 20000 }, (_, i) => Array.from({ length: 8 }, (_, k) => words[(i * 7 + k * 13) % words.length]).join(' ') + ' ' + i);
 		const chars = strings.reduce((n, s) => n + s.length, 0);
+		// Each of these several times, the middle one counting: one pass is at the mercy of a garbage collection.
 		for (const s of strings) r.measureText(font, s);
-		record('measure text, strings seen before: per character', time(() => { for (const s of strings) r.measureText(font, s); }) * 1e6 / chars, 'ns');
-		const fresh = strings.map((s, i) => s + '~' + i);
-		record('measure text, new strings: per character', time(() => { for (const s of fresh) r.measureText(font, s); }) * 1e6 / chars, 'ns');
+		record('measure text, 20,000 strings seen before: per character', median(9, () => { for (const s of strings) r.measureText(font, s); }) * 1e6 / chars, 'ns');
+		const few = strings.slice(0, 500), fewChars = few.reduce((n, s) => n + s.length, 0);
+		for (const s of few) r.measureText(font, s);
+		record('measure text, 500 strings seen before: per character', median(99, () => { for (const s of few) r.measureText(font, s); }) * 1e6 / fewChars, 'ns');
+		const fresh = Array.from({ length: 9 }, (_, k) => strings.map((s, i) => s + '~' + k + '.' + i));
+		record('measure text, new strings: per character', median(9, k => { for (const s of fresh[k]) r.measureText(font, s); }) * 1e6 / chars, 'ns');
 		// one screen of text: 60 lines of ~120 characters
 		const screen = Array.from({ length: 60 }, (_, i) => strings[i] + ' ' + strings[i + 60]);
 		const glyphs = screen.reduce((n, s) => n + s.replace(/ /g, '').length, 0);
