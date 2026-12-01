@@ -63,7 +63,6 @@ export declare class Console extends Base {
     _selection: Set<any>;
     _cursor: number;
     _anchor: number;
-    _follow: boolean;
     _counts: {
         error: number;
         warn: number;

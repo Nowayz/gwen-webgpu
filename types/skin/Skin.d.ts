@@ -16,6 +16,9 @@ import { Color, Font } from '../core/types.js';
 export declare class Skin {
     renderer: import("../index.js").Renderer;
     defaultFont: Font;
+    /** The font family of monoFont. */
+    monoFace: string;
+    _monoFont: Font;
     colors: {
         window: {
             titleActive: Color;
@@ -134,6 +137,11 @@ export declare class Skin {
     themeName: any;
     /** @param {import('../render/Renderer.js').Renderer} renderer */
     constructor(renderer: import('../render/Renderer.js').Renderer);
+    /**
+     * A fixed-pitch font the size of the default one, for code and data (CodeEditor, BufferView).
+     * Set `monoFace` for another family.
+     */
+    get monoFont(): Font;
     setDefaultFont(facename: any, size?: number): void;
     /**
      * Applies a theme (see class comment). Partial themes are fine: only what is

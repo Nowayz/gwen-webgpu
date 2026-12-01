@@ -33,9 +33,10 @@ declare class Expander extends Base {
     render(skin: any): void;
     onMouseClickLeft(_x: any, _y: any, down: any): void;
 }
-declare class TreeViewRow extends Base {
+/** @internal One visible line of a TreeView; TreeGrid draws columns on it. */
+export declare class TreeViewRow extends Base {
     _tree: any;
-    /** The flattened entry shown: { node, depth, hasChildren, expanded }. */
+    /** What the row shows: { node, depth, hasChildren, expanded }. */
     entry: any;
     index: number;
     _expander: Expander;
@@ -44,6 +45,8 @@ declare class TreeViewRow extends Base {
     get even(): boolean;
     get parentHasFocus(): any;
     bind(index: any, entry: any): void;
+    /** Where the text starts: past the indent and the expander. */
+    get textX(): number;
     layout(_skin: any): void;
     render(skin: any): void;
     onMouseClickLeft(_x: any, _y: any, down: any): void;
@@ -53,7 +56,13 @@ declare class TreeViewRow extends Base {
 /**
  * A tree for large hierarchies. Only the expanded part of the tree is
  * flattened into rows, and only the rows on screen exist as controls, so a
- * scene graph or file system with hundreds of thousands of nodes stays fast.
+ * scene graph or file system with millions of nodes stays fast.
+ *
+ * The rows are kept as two flat arrays (the node and a word of depth and
+ * flags per row), not an object each. Opening or closing a node puts its
+ * descendants into those arrays or takes them out; nothing else is walked
+ * again, so it costs what that node shows, whatever the size of the tree.
+ * Only refresh(), expandAll() and collapseAll() go over the whole of it.
  *
  * TreeControl (GWEN's) builds a control per node and can host arbitrary
  * controls in nodes, as PropertyTree does; TreeView trades that flexibility
@@ -75,13 +84,10 @@ export declare class TreeView extends VirtualList {
     /** Show the root node itself as a row. */
     showRoot: boolean;
     _expanded: Set<TreeViewNode>;
-    /** @type {{ node: any, depth: number, hasChildren: boolean, expanded: boolean }[]} */
-    _flat: {
-        node: any;
-        depth: number;
-        hasChildren: boolean;
-        expanded: boolean;
-    }[];
+    /** The node of each row, top to bottom. @type {any[]} */
+    _nodes: any[];
+    /** Per row: depth << 2 | has children << 1 | expanded. @type {number[]} */
+    _meta: number[];
     _flatDirty: boolean;
     _selection: Set<any>;
     _cursor: number;
@@ -104,20 +110,42 @@ export declare class TreeView extends VirtualList {
     refresh(): void;
     render(skin: any): void;
     isExpanded(node: any): boolean;
-    expand(node: any): void;
-    collapse(node: any): void;
-    toggle(node: any): void;
-    /** Expands every ancestor of `node` (found by search from the root) and scrolls to it. */
+    /** Opens `node`. `at` is its row, where the caller knows it. */
+    expand(node: any, at?: number): void;
+    collapse(node: any, at?: number): void;
+    toggle(node: any, at?: number): void;
+    /** Expands every ancestor of `node` (found by search from the root unless the model knows parents) and scrolls to it. */
     reveal(node: any): boolean;
     expandAll(): void;
     collapseAll(): void;
-    /** The visible entries, top to bottom. */
+    /** @internal The children of a node, in the order they show. */
+    _children(node: any): readonly any[];
+    /** Rows showing: the nodes that are not inside a closed one. */
+    get rowCount(): number;
+    set rowCount(n: number);
+    /** The row at `index`: { node, depth, hasChildren, expanded }, or null. */
+    entryAt(index: any): {
+        node: any;
+        depth: number;
+        hasChildren: boolean;
+        expanded: boolean;
+    };
+    /** The node shown by row `index`. */
+    nodeAt(index: any): any;
+    /** The row that shows `node`, or -1 while it is inside a closed node. */
+    indexOf(node: any): number;
+    /**
+     * The visible rows, top to bottom, as an array of entries. Made on request, an object per
+     * row: with many rows, use rowCount and entryAt() instead.
+     */
     get entries(): {
         node: any;
         depth: number;
         hasChildren: boolean;
         expanded: boolean;
     }[];
+    /** @internal Width of the content, where it is wider than the view; TreeGrid has its columns decide. */
+    _contentWidthFor(skin: any, font: any): number;
     layout(skin: any): void;
     createRow(): TreeViewRow;
     bindRow(row: any, index: any): void;

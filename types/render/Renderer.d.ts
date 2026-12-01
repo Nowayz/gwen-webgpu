@@ -158,6 +158,13 @@ export declare class Renderer {
     /** Intersects the clip region with a rectangle given relative to the render offset. */
     clipTo(x: any, y: any, w: any, h: any): void;
     get clipRegionVisible(): boolean;
+    /**
+     * Tells the renderer that something was left undrawn because it lies beyond the given
+     * sides of the current clip rectangle (1 left, 2 top, 4 right, 8 bottom). Drawing code
+     * that skips what is out of sight must call this: a renderer that reuses last frame's
+     * output for content that has only moved needs to know that the content was incomplete.
+     */
+    noteClipped(_sides: any): void;
     pushClip(): void;
     popClip(): void;
 }

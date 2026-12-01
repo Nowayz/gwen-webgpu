@@ -17,8 +17,6 @@ export declare class Canvas extends Base {
     _inLayout: boolean;
     _scale: number;
     _deleteSet: Set<any>;
-    /** Tabable controls in layout order; rebuilt by every layout pass. */
-    _tabList: any[];
     _menuReturnFocus: any;
     backgroundColor: Color;
     drawBackground: boolean;

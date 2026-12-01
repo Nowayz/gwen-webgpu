@@ -489,7 +489,7 @@ async def main():
             await ev("setSkin('textured')")
 
             # --- screenshots of the new controls in each skin family
-            for skin, page in [("dark", "Inputs"), ("light", "Data Grid"), ("dark", "Tweak Panel"), ("light", "Curves & Gradients"), ("textured", "Tree View"), ("dark", "Code Editor"), ("dark", "Timeline"), ("light", "Buffer View")]:
+            for skin, page in [("dark", "Inputs"), ("light", "Data Grid"), ("dark", "Tweak Panel"), ("light", "Curves & Gradients"), ("textured", "Tree View"), ("dark", "Code Editor"), ("dark", "Timeline"), ("light", "Buffer View"), ("dark", "Tree Grid")]:
                 if page == "Code Editor": await ev("(() => { const e = find(app.pages['Code Editor'], c => c instanceof G.CodeEditor); e.text = e.text.length > 5000 ? app.pages['Code Editor'].shader : e.text; })()")
                 await ev(f"setSkin('{skin}'); app.select({page!r})"); await pg.mouse.move(1000, 700); await pg.wait_for_timeout(400)
                 await ev(quiet); await pg.wait_for_timeout(100)

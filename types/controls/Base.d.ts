@@ -46,7 +46,11 @@ export declare class Base extends Listener {
     _opacity: number;
     _toolTip: any;
     _needsLayout: boolean;
+    /** Something below this control needs layout (or this one a visit): see recurseLayout(). */
+    _layoutBelow: boolean;
     _paintStamp: number;
+    /** Stamp of the last redraw(): renderings of anything below made before it are void. */
+    _forceStamp: number;
     _cacheToTexture: boolean;
     _dragPackage: any;
     _accelerators: any;
@@ -69,10 +73,9 @@ export declare class Base extends Listener {
     flowKeepWithNext: boolean;
     /** A row to itself, as wide as the flow. */
     flowFullRow: boolean;
-    /** Free-form storage for application data. */
-    userData: Map<any, any>;
-    onHoverEnter: Event;
-    onHoverLeave: Event;
+    _userData: Map<any, any>;
+    _onHoverEnter: Event;
+    _onHoverLeave: Event;
     /** Installed by Label.js; builds the label used for text tooltips. */
     static createToolTipLabel: any;
     /**
@@ -80,6 +83,15 @@ export declare class Base extends Listener {
      * @param {string} [name]
      */
     constructor(parent?: Base | null, name?: string);
+    /** Free-form storage for application data. @returns {Map<any, any>} */
+    get userData(): Map<any, any>;
+    set userData(map: Map<any, any>);
+    /** Fired when the pointer comes over the control. @returns {Event} */
+    get onHoverEnter(): Event;
+    set onHoverEnter(event: Event);
+    /** Fired when the pointer leaves the control. @returns {Event} */
+    get onHoverLeave(): Event;
+    set onHoverLeave(event: Event);
     /** Applies several properties at once: `new Button(p).set({ text: 'OK', dock: Pos.Top })`. */
     set(props: any): this;
     get typeName(): string;
@@ -196,7 +208,18 @@ export declare class Base extends Listener {
     layout(_skin: any): void;
     /** Called on every layout pass, after the children were docked and laid out. */
     postLayout(_skin: any): void;
-    recurseLayout(skin: any): void;
+    /**
+     * One layout pass over this control and what is in it.
+     *
+     * Only what has reason to change is visited: a control that was invalidated, one with
+     * something invalidated inside it, and the children of a control whose own layout() ran
+     * (`forced`). The rest, which is nearly everything in a large interface where one label
+     * changed, is left exactly as it is: its layout depends on its own size and contents,
+     * and a control that reads anything else in layout must be invalidated when that changes.
+     * @param {import('../skin/Skin.js').Skin} skin
+     * @param {boolean} [forced] the parent's layout() ran in this pass
+     */
+    recurseLayout(skin: import('../skin/Skin.js').Skin, forced?: boolean): void;
     /** Children are clipped to the control's bounds unless this returns false. */
     get shouldClip(): boolean;
     /**
@@ -218,7 +241,11 @@ export declare class Base extends Listener {
      * a frame that render() draws, which the contents must not cover.
      */
     get childClipInset(): number;
-    /** Requests a repaint of this control and everything in it. */
+    /**
+     * Requests a repaint of this control and everything in it. The cost does not depend on
+     * how much is in it: the control records the request, and what is inside finds it there
+     * when it is next drawn (State.forced).
+     */
     redraw(): void;
     /** @protected Marks this control (not its children) and its ancestors as changed. */
     protected _markDirty(): void;

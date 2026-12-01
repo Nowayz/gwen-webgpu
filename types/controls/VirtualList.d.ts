@@ -24,12 +24,30 @@ export declare class VirtualList extends ScrollControl {
     /** Row control → index it shows (-1 for none). */
     _bound: Map<any, any>;
     _refreshAll: boolean;
+    /** A row asked to be scrolled to before the list had a size. */
+    _revealLater: number;
     /** Hooks for use without subclassing. */
     onCreateRow: any;
     onBindRow: any;
+    /** The most rows a list takes: positions stay exact integers in a double up to here. */
+    static MAX_ROWS: number;
     constructor(parent: any, name: any);
+    /** Number of items. Not limited by pixels: the list scrolls by position (ScrollControl.MAX_EXTENT). */
     get rowCount(): number;
     set rowCount(n: number);
+    /**
+     * Sets the number of items. With `keep`, the rows showing stay as they are bound: for
+     * items added at the end (a log growing), where nothing that shows has changed.
+     */
+    setRowCount(n: any, keep?: boolean): any;
+    /** @protected Top of row `i` in the content, in pixels. */
+    protected _rowTop(i: any): number;
+    /** @protected Height of row `i`. */
+    protected _rowSize(_i: any): number;
+    /** @protected Index of the row that content position `y` falls in (unclamped). */
+    protected _rowAt(y: any): number;
+    /** @protected Height of all the rows. */
+    protected _rowsHeight(): number;
     get rowHeight(): number;
     set rowHeight(h: number);
     /** Makes a row control; override or set `onCreateRow`. */

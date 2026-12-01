@@ -34,9 +34,25 @@ export declare class ScrollControl extends Base {
      * it is given (text, a LayoutFlow) and scrolls up and down only. Use with setScroll(false, true).
      */
     fitWidth: boolean;
+    /**
+     * Stay at the bottom as the content grows, for as long as the bottom is where the user
+     * left it: a log that shows its newest lines until someone scrolls up to read, and
+     * again once they scroll back down.
+     */
+    followEnd: boolean;
+    _stale: boolean;
+    _rangeX: number;
+    _rangeY: number;
+    _extentW: number;
+    _extentH: number;
     _vbar: VerticalScrollBar;
     _hbar: HorizontalScrollBar;
     _innerPanel: Base;
+    /**
+     * The largest the inner panel is made, in pixels per axis. Content larger than this (a
+     * list of millions of rows) is scrolled by position rather than by moving the panel.
+     */
+    static MAX_EXTENT: number;
     constructor(parent: any, name: any);
     /**
      * Width of a border that render() draws around the control. The contents and
@@ -52,7 +68,10 @@ export declare class ScrollControl extends Base {
     /** Chooses which directions may scroll. */
     setScroll(horizontal: any, vertical: any): void;
     setInnerSize(w: any, h: any): void;
-    onChildBoundsChanged(_child: any): void;
+    onChildBoundsChanged(child: any): void;
+    onChildAdded(child: any): void;
+    onChildRemoved(child: any): void;
+    onBoundsChanged(ox: any, oy: any, ow: any, oh: any): void;
     layout(skin: any): void;
     /**
      * @param delta vertical wheel movement, 120 per notch, positive towards the top
@@ -63,6 +82,12 @@ export declare class ScrollControl extends Base {
     get scrollRange(): number[];
     /** Size of the visible part of the content: [width, height]. */
     get viewSize(): number[];
+    /**
+     * Where the inner panel's own origin lies in the content: [x, y]. Zero unless the content
+     * is larger than the inner panel can be (MAX_EXTENT): then the panel is a window that
+     * travels over the content, and what is placed in it goes at its content position less this.
+     */
+    get contentOrigin(): number[];
     /** Horizontal scroll position in pixels. */
     get scrollX(): number;
     set scrollX(px: number);

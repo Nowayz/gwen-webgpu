@@ -101,7 +101,16 @@ export declare class WebGPURenderer extends Renderer {
     beginRecord(control: any): any;
     /** @internal Finishes the record started by beginRecord(). */
     endRecord(_control: any, rec: any): void;
-    /** @internal Copies the instances of an unchanged subtree from the previous frame. */
+    noteClipped(sides: any): void;
+    /**
+     * @internal Copies the instances of an unchanged subtree from the previous frame.
+     *
+     * Unchanged and in the same place under the same clip, the copy is exact. A subtree that
+     * has only moved (scrolling) is copied too, with its quads shifted, when that gives what
+     * drawing it again would: the move is a whole number of device pixels, and along each
+     * axis either nothing was cut by the clip before and nothing would be now, or the
+     * subtree did not move along that axis and the clip's edges on it are where they were.
+     */
     replay(control: any): boolean;
     begin(): void;
     end(): void;

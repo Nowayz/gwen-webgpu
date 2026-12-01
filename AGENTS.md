@@ -13,6 +13,8 @@ runtime dependencies. `README.md` says what it does. This file says how to chang
 | `test/` | Headless tests (`*.test.mjs`) and the screenshot baselines (`screenshots/`). |
 | `tools/` | Checks and captures that drive a real browser. |
 | `docs/screenshots/` | The images the README shows. |
+| `docs/design.md` | What was measured, how each performance-critical part works, and what was turned down. |
+| `tools/bench/` | The benchmarks those measurements come from. |
 
 `node_modules/`, `tools/out/` and `__pycache__/` are produced by installing and running things. They
 are not part of the repository: do not commit them.
@@ -26,6 +28,7 @@ are not part of the repository: do not commit them.
 | `npm run test:fuzz` | Random input against the demo, headless. |
 | `npm run test:browser` | Both demos in headless Chrome through real WebGPU, and the screenshot baselines. |
 | `npm run test:clip` | Nothing is cut off, in the demos and on every unit-test page, at several window sizes. |
+| `npm run bench` | What things cost, headless; `python3 tools/bench/browser.py` for frames through WebGPU. Not pass or fail: compare two runs with `tools/bench/compare.mjs`. |
 
 The last two need Chrome (`CHROME=/path/to/chrome`), `pip install playwright pillow`, and `npm install`
 for three.js. Run every check your change can affect, and report which you ran and what failed. A
@@ -43,7 +46,8 @@ from the thing you changed. Find it by searching, not from memory, and update it
 | The public API | `types/` (`npm run types`), the README where it describes or lists it, the JSDoc. |
 | The set of controls | The export in `src/index.js`, a page or entry in the demos, tests, the README table, `types/`. |
 | What something does | The README sentences about it, and the tests that pin the old behaviour. |
-| The tests | The counts in the README ("101 headless tests", "about 125 checks"). |
+| The tests | The counts in the README ("125 headless tests", "about 145 checks"). |
+| How fast something is | `docs/design.md` and the "Large data" table in the README, from a new run of `tools/bench`. |
 | A file name, a command, a script | Every mention of it: README, `package.json`, the docstrings in `tools/`, this file. |
 | A bug | A test that fails without the fix. |
 
@@ -73,10 +77,24 @@ so they depend on that machine's fonts.
 
 - `three-overlay.png` (1280×800): `python3 tools/three_shot.py`. It copies the presented frame out
   of the GPU, so it is the scene and the GUI as the page showed them.
-- The five gallery tiles (1024×734, the canvas of a 1024×768 window) show the controls demo as a
-  browser displays it, with native text over the canvas (`demo/native-text.js`). `tools/snap.js`
-  does not reproduce that: it renders offscreen with atlas text. Capture the tiles from the page
-  itself, and capture all that you replace on one machine in one way, so that the gallery matches.
+- The gallery tiles (1024×734) are copies of the baselines above, made by
+  `python3 tools/docs_shots.py`. So they are refreshed by refreshing the baselines, never on their
+  own, and `python3 tools/docs_shots.py --check` says whether any has fallen behind. A page added to
+  the gallery is first added to the screenshot list in `tools/browser_test.py`.
+- They show the renderer's own text. On screen the controls demo draws most text with the browser,
+  over the canvas (`demo/native-text.js`), and no capture that works headless sees both: say so
+  where it matters, as the README does under the gallery.
+
+A new unit-test page changes the sidebar that every tile shows (its scroll bar gets shorter), so
+all of them are refreshed together then.
+
+## Benchmarks
+
+`docs/design.md` records what was measured and why each part is built as it is. A change that
+claims to make something faster or cheaper comes with numbers from `tools/bench`, before and after,
+and updates that file; one that makes a measured case slower says so there. Browser timings vary
+from run to run on a shared machine: take the median of three (`tools/bench/median.mjs`) for each
+side, alternating the sides.
 
 ## Conventions
 

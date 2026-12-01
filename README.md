@@ -15,9 +15,17 @@ dependencies.
 | **Dark input controls** | **Light curve and gradient editors** |
 | ![Toggle switches, spin boxes, knobs, and a search field](docs/screenshots/dark-inputs.png) | ![Editable curve points and color gradient stops](docs/screenshots/light-curves-gradients.png) |
 
+| **Code editor** with WGSL colours and diagnostics | **Timeline** of 67,000 spans |
+| ![A shader in the code editor, with line numbers and an error underlined](docs/screenshots/dark-code-editor.png) | ![Spans of three tracks on a time axis](docs/screenshots/dark-timeline.png) |
+| **Tree grid** of a frame profile | **Buffer view**: a vertex buffer as fields and as hex |
+| ![A tree of frames, passes and draws with sortable columns](docs/screenshots/dark-tree-grid.png) | ![The same bytes as a table of positions and normals, and as a hex dump](docs/screenshots/light-buffer-view.png) |
+
 **Textured tree view** with the original GWEN skin
 
 ![Virtualized tree with expandable groups in the textured GWEN skin](docs/screenshots/textured-tree-view.png)
+
+These are pages of the controls demo rendered through WebGPU with the renderer's own text
+(`?text=gpu`); on screen the demo draws most text with the browser, over the canvas.
 
 ## Quick start
 
@@ -72,7 +80,8 @@ library itself never imports three.js.
 | Area | Classes |
 | --- | --- |
 | GWEN controls | `Label`, `Button`, `CheckBox`, `RadioButton`, `TextBox` (+ numeric, multi-line, password), `NumericUpDown`, `ComboBox`, `ListBox`, `Menu`/`MenuStrip`, `WindowControl`, `TabControl`, `DockBase`, `ScrollControl`, `TreeControl`, `Properties`/`PropertyTree`, sliders, colour pickers, `ProgressBar`, `GroupBox`, `PageControl`, splitters, `StatusBar`, `RichLabel`, `CollapsibleList`, file/folder pickers, layout helpers (`LayoutFlow` wraps rows like a paragraph) |
-| Data | `DataGrid` (headers, sorting, filtering, column resizing, multi-selection), `VirtualList`, `TreeView`, `Console` — all virtualised: 100,000s of rows cost what the visible ones cost |
+| Data | `DataGrid` (headers, sorting, filtering, column resizing, multi-selection; rows, or a model for data that is not objects), `TreeGrid` (a tree with columns), `VirtualList`, `VariableList` (rows of different heights), `TreeView`, `Console`, `DropDown` (a filterable list for many options), `CommandPalette` — all virtualised: a hundred million rows cost what the visible ones cost (see "Large data") |
+| Code and bytes | `CodeEditor` (line numbers, syntax colours for WGSL, GLSL, JavaScript and C or your own tokenizer, diagnostics, undo), `BufferView` (a buffer as a hex dump or as a table of typed fields), `Timeline` (spans in tracks: flame charts, GPU passes) |
 | Input | `ToggleSwitch`, `SpinBox` (drag to scrub, type `2*pi`), `Knob`, `SearchBox`, `SplitButton`, `DatePicker`, `Calendar`, `ColorEditor` (with alpha) |
 | Feedback | `Toast`, `MessageBox`, `Dialogs.alert / confirm / prompt / choose` (promises) |
 | Graphics tools | `TweakPanel` (lil-gui style), `Plot`, `Histogram`, `CurveEditor`, `GradientEditor`, `TextureView`, `GpuTimer` |
@@ -106,14 +115,17 @@ signed distance fields, so rounded boxes, borders, soft shadows, circles,
 arcs and lines are anti-aliased at any scale and still batch with everything
 else. Quads snap to device pixels edge by edge.
 
-- **Replay.** A control whose subtree has not changed since the last frame,
-  drawn at the same place under the same clip, has its instances copied from
-  the previous frame instead of being generated again. Over a live 3D scene
-  the GUI is redrawn every frame, and most of it is a memory copy. Layout and
-  redraw already ran only when something changed; an idle standalone GUI does
-  no work at all.
+- **Replay.** A control whose subtree has not changed since the last frame
+  has its instances copied from the previous frame instead of being generated
+  again, also when it has moved by whole pixels under the same clip: a scrolled
+  list is a copy of what was there plus the rows that came into view. Over a
+  live 3D scene the GUI is redrawn every frame, and most of it is a memory
+  copy. Layout visits only what was invalidated and the path to it; an idle
+  standalone GUI does no work at all.
 - **Text.** Glyphs are rasterised at native resolution at three subpixel
-  offsets and placed with the font's kerning. Scripts that need shaping are
+  offsets and placed with the font's kerning. A string is laid out once and
+  kept, and only the glyphs inside the clip rectangle are drawn, so a line of
+  20,000 characters costs what shows of it. Scripts that need shaping are
   drawn as whole runs. The grid, tree and graphics-tool demos use native
   browser text on screen, with atlas text for popups and offscreen rendering.
   Add `?text=gpu` to the controls demo URL to compare.
@@ -134,6 +146,44 @@ renderer.output = { view, width, height, format, encoder, clearColor: null };
 canvas.doThink();
 canvas.renderCanvas();           // records into `encoder`; you submit
 ```
+
+## Large data
+
+A frame costs what is on screen and what changed, not what exists. Measured in
+`tools/bench` (JavaScript in Node; frames in headless Chrome on its software WebGPU adapter):
+
+| | |
+| --- | --- |
+| `VirtualList`, 10,000,000,000 rows | scroll frame 0.08 ms; the last row can be reached |
+| `DataGrid`, 1,000,000 rows | scroll frame 0.3 ms with drawing; sort by a number column 137 ms, by text 1.3 s; a row added while sorted 0.1 ms; a filter runs 7 ms a frame and shows matches as it finds them |
+| `DataGrid` with a model, 100,000,000 rows | opens in 1 ms, uses no memory per row |
+| `DataGrid`, 1,000 columns | scroll frame about 1 ms: only the columns in view are drawn |
+| `TreeView`, 1,000,000 nodes | expand all 59 ms; open or close one group 3 ms |
+| `Console`, lines of 20,000 characters | scroll frame 2 ms |
+| `CodeEditor`, 1,000,000 lines | a keystroke 0.04 ms, Enter 0.3 ms, scroll frame 0.06 ms |
+| `Timeline`, 2,000,000 spans | 1.3 ms zoomed out, 0.2 ms zoomed in |
+| `BufferView`, 256 MB | scroll frame 0.1 ms; the buffer is not copied |
+| 10,000 controls in a scroll area | scroll frame 2 ms of JavaScript |
+
+```js
+// Data that is not an array of objects: a model. Rows are the integers 0..count-1.
+grid.columns = [{ title: 'Time', key: 't' }, { title: 'Value', key: 'v' }];
+grid.setModel({ count: samples.length / 2, value: (row, column) => samples[row * 2 + (column.key === 'v' ? 1 : 0)] });
+
+// Rows of different heights, measured when they first show.
+list.onMeasureRow = (index, width) => 8 + lineCount(messages[index], width) * 16;
+
+// A shader with its compile errors.
+editor.language = 'wgsl';
+editor.text = source;
+editor.markers = errors.map(e => ({ line: e.lineNum - 1, col: e.linePos - 1, message: e.message }));
+
+// A flame chart from typed arrays.
+timeline.addTrack('Main thread', { start, end, depth, name: i => names[id[i]] });
+```
+
+[`docs/design.md`](docs/design.md) has every measurement before and after, how each part
+works, and the alternatives that were measured and turned down.
 
 ## Keyboard, mouse and touch
 
@@ -217,20 +267,25 @@ white, meant for text on that skin's dark panels.)
 
 ## Development
 
-- `npm test` – 101 headless tests (layout, input, text, every control family, the new features) against the null renderer.
+- `npm test` – 125 headless tests (layout, input, text, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
 - `npm run test:browser` – drives both demos in headless Chrome through real WebGPU with real mouse and
-  keyboard events (about 125 checks: interaction, replay correctness, device loss, fractional pixel ratios, the three.js overlay) and
-  compares screenshots with `test/screenshots/` (`--update` rewrites them).
+  keyboard events (about 145 checks: interaction, replay correctness also while scrolling, the large-data controls, device loss,
+  fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome that nothing is cut off (see "When there is not enough room").
-- `python3 tools/three_shot.py` – re-captures `docs/screenshots/three-overlay.png` from the three.js demo: the presented
-  frame, scene and GUI, copied out of the GPU. `AGENTS.md` says which screenshots to refresh when, and how.
+- `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames
+  through WebGPU, and `tools/bench/compare.mjs` puts two result files side by side. `docs/design.md` is written from them.
+- `python3 tools/docs_shots.py` – copies the screenshot baselines to the gallery above, so that the browser suite keeps
+  the README's pictures true. `python3 tools/three_shot.py` re-captures `docs/screenshots/three-overlay.png` from the
+  three.js demo: the presented frame, scene and GUI, copied out of the GPU. `AGENTS.md` says which screenshots to refresh
+  when, and how.
 
 ## Known limits
 
 - No IME composition and no screen-reader support.
+- `CodeEditor` has one caret, no word wrap and no folding; colouring is by line-based tokenizers, not a parser.
 - Caret positions inside text in complex scripts are approximate.
 - File dialogs are the browser's; "paths" are file names, with the `File` or handle in `info.data`.
 - `WindowCanvas` is a floating `<canvas>` element, not an OS window.
