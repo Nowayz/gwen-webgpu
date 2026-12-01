@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GWEN WebGPU – three.js overlay</title>
+<style>
+	html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font: 13px system-ui, sans-serif; color: #dde; }
+	#error { padding: 24px; white-space: pre-wrap; }
+</style>
+<!-- three.js comes from the project's own node_modules (npm install), not from a CDN. -->
+<script type="importmap">
+{ "imports": { "three": "../node_modules/three/build/three.webgpu.js", "three/addons/": "../node_modules/three/examples/jsm/" } }
+</script>
+</head>
+<body>
+<div id="error" hidden></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import * as G from '../src/index.js';
+
+try {
+	const renderer = new THREE.WebGPURenderer({ antialias: true });
+	renderer.setPixelRatio(devicePixelRatio);
+	renderer.setSize(innerWidth, innerHeight);
+	renderer.domElement.id = 'gui';
+	document.body.appendChild(renderer.domElement);
+	await renderer.init();
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color(0x1c2430);
+	const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
+	camera.position.set(4, 3, 6);
+	const controls = new OrbitControls(camera, renderer.domElement);
+	controls.enableDamping = true;
+
+	const material = new THREE.MeshStandardMaterial({ color: 0xff8844, roughness: 0.35, metalness: 0.1 });
+	const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.32, 200, 32), material);
+	const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshStandardMaterial({ color: 0x334455, roughness: 0.9 }));
+	floor.rotation.x = -Math.PI / 2;
+	floor.position.y = -1.6;
+	const sun = new THREE.DirectionalLight(0xffffff, 2.5);
+	sun.position.set(4, 6, 3);
+	scene.add(knot, floor, sun, new THREE.HemisphereLight(0xbfd4ff, 0x302820, 1));
+
+	// A second view rendered into a float target, shown in the GUI without copies.
+	const target = new THREE.RenderTarget(512, 512, { type: THREE.HalfFloatType });
+	const topCamera = new THREE.OrthographicCamera(-4, 4, 4, -4, 0.1, 50);
+	topCamera.position.set(0, 10, 0);
+	topCamera.lookAt(0, 0, 0);
+
+	// The GUI shares three's GPUDevice and draws into its frames.
+	const gui = await G.ThreeOverlay.create(renderer, { skin: r => new G.FlatSkin(r, 'dark') });
+	const canvas = gui.canvas;
+	const params = { spin: 0.4, exposure: renderer.toneMappingExposure, background: scene.background, showTopView: true, reset() { camera.position.set(4, 3, 6); controls.target.set(0, 0, 0); } };
+
+	const panel = new G.TweakPanel(canvas, { title: 'Scene' });
+	panel.setPos(12, 12);
+	panel.add(params, 'spin', 0, 3);
+	panel.addColor(material, 'color');
+	panel.add(material, 'roughness', 0, 1);
+	panel.add(material, 'metalness', 0, 1);
+	panel.add(material, 'wireframe');
+	panel.addColor(params, 'background');
+	const light = panel.addFolder('Sun');
+	light.add(sun, 'intensity', 0, 10);
+	light.add(sun, 'position', -10, 10, 0.1);
+	panel.add(params, 'showTopView').name('top view');
+	panel.add(params, 'reset').name('Reset camera');
+	let frameMs = 16;
+	panel.addPlot('frame', () => frameMs, { unit: ' ms', max: 33 });
+
+	const view = new G.TextureView(canvas);
+	view.setBounds(12, Math.max(390, innerHeight - 292), 320, 280);
+	view.setOptions({ srgb: true, checker: false });
+	const log = new G.Console(canvas);
+	log.setBounds(innerWidth - 492, innerHeight - 232, 480, 220);
+	const unhook = log.hookConsole();
+	console.info('three.js r' + THREE.REVISION + ' with GWEN on one GPUDevice');
+	addEventListener('pagehide', unhook);
+
+	addEventListener('resize', () => {
+		camera.aspect = innerWidth / innerHeight;
+		camera.updateProjectionMatrix();
+		renderer.setSize(innerWidth, innerHeight);
+		log.setPos(innerWidth - 492, innerHeight - 232);
+	});
+
+	let last = performance.now();
+	renderer.setAnimationLoop(() => {
+		const now = performance.now();
+		frameMs = now - last;
+		last = now;
+		knot.rotation.y += params.spin * 0.016;
+		controls.update();
+		view.hidden = !params.showTopView;
+		if (params.showTopView) {
+			renderer.setRenderTarget(target);
+			renderer.render(scene, topCamera);
+			renderer.setRenderTarget(null);
+			const texture = renderer.backend.get(target.texture).texture;
+			if (view.texture !== texture) view.texture = texture;
+			view.redrawImage();
+		}
+		renderer.render(scene, camera);
+		gui.render();
+	});
+	Object.assign(globalThis, { THREE, G, renderer, gui, canvas, panel, camera, controls, scene, ready: true });
+} catch (error) {
+	const box = document.getElementById('error');
+	box.hidden = false;
+	box.textContent = `Could not start: ${error.message}\n\nThis demo needs WebGPU and three.js installed (npm install).`;
+	globalThis.startupError = error;
+	console.error(error);
+}
+</script>
+</body>
+</html>

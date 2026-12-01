@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GWEN WebGPU – Unit Test</title>
+<style>
+	html, body { margin: 0; height: 100%; background: #2b2f36; font: 13px system-ui, sans-serif; color: #dde; overflow: hidden; }
+	#bar { height: 34px; display: flex; gap: 14px; align-items: center; padding: 0 12px; background: #1d2026; }
+	#gui { display: block; width: 100vw; height: calc(100vh - 34px); }
+	#error { padding: 24px; white-space: pre-wrap; }
+	select, label { font: inherit; color: inherit; }
+	select { background: #2b2f36; border: 1px solid #555; padding: 2px 4px; }
+</style>
+</head>
+<body>
+<div id="bar">
+	<strong>GWEN · WebGPU</strong>
+	<label>Skin <select id="skin"><option value="textured">Textured (DefaultSkin.png)</option><option value="textured2x">Textured, 2× sheet</option><option value="light">Flat light</option><option value="dark">Flat dark</option><option value="simple">Simple (no texture)</option></select></label>
+	<label>Scale <select id="scale"><option>1</option><option>1.25</option><option>1.5</option><option>2</option></select></label>
+	<a href="three.html" style="color:#9cf">three.js overlay</a> <a href="gallery.html" style="color:#9cf">gallery</a>
+	<span id="info"></span>
+</div>
+<canvas id="gui"></canvas>
+<div id="error" hidden></div>
+<script type="module">
+import * as G from '../src/index.js';
+import { UnitTest } from './unittest.js';
+
+const element = document.getElementById('gui');
+try {
+	const renderer = await G.WebGPURenderer.create(element);
+	renderer.clearColor = { r: 0.17, g: 0.18, b: 0.21, a: 1 };
+	const asset = name => new URL(`../assets/${name}`, import.meta.url).href;
+	const skins = {
+		textured: await G.TexturedSkin.load(renderer, asset('DefaultSkin.png')),
+		textured2x: await G.TexturedSkin.load(renderer, asset('DefaultSkin@2x.png')),
+		simple: new G.SimpleSkin(renderer),
+	};
+	const canvas = new G.Canvas(skins.textured);
+	canvas.drawBackground = true;
+	const defaultBackground = (canvas.backgroundColor = new G.Color(150, 170, 170));
+	const host = new G.DomHost(element, canvas);
+	const select = document.getElementById('skin');
+	// Every way of changing the skin (the menu above, the Themes page) ends here.
+	const applySkin = skin => {
+		canvas.setSkin(skin, true);
+		canvas.backgroundColor = skin.background ?? defaultBackground;
+		const name = Object.keys(skins).find(k => skins[k] === skin) ?? Object.keys(app.flatSkins ?? {}).find(k => app.flatSkins[k] === skin);
+		if (name) select.value = name;
+	};
+	const app = new UnitTest(canvas, {
+		setSkin: applySkin,
+		async openWindowCanvas() {
+			const win = await G.WindowCanvas.create({ width: 320, height: 220, title: 'WindowCanvas', skin: r => new G.SimpleSkin(r) });
+			new G.Label(win).set({ text: 'A separate canvas with its own renderer.', dock: G.Pos.Top }).margin = [8, 8, 8, 8];
+			new G.Button(win).set({ text: 'Close', dock: G.Pos.Bottom }).onPress.add(() => win.inputQuit());
+		},
+	});
+	const setSkin = globalThis.setSkin = name => {
+		if (skins[name]) applySkin(skins[name]); else app.useFlatSkin(name);
+	};
+	select.onchange = e => setSkin(e.target.value);
+	document.getElementById('scale').onchange = e => { canvas.scale = Number(e.target.value); host.resize(); };
+	Object.assign(globalThis, { G, canvas, host, app, renderer }); // handy in the console
+} catch (error) {
+	element.hidden = true;
+	const box = document.getElementById('error');
+	box.hidden = false;
+	box.textContent = `Could not start: ${error.message}\n\nThis demo needs a browser with WebGPU enabled.`;
+	globalThis.startupError = error;
+	console.error(error);
+}
+</script>
+</body>
+</html>

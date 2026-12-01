@@ -1,0 +1,1150 @@
+// Headless tests of the features added on top of GWEN: run with `node --test test/*.test.mjs`.
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import * as G from '../src/index.js';
+
+const { Pos, Key, State, Input, Platform, Color } = G;
+let canvas, now;
+
+beforeEach(() => {
+	now = 100;
+	Platform.now = () => now;
+	Platform.clipboard = '';
+	State.hoveredControl = State.keyboardFocus = State.mouseFocus = null;
+	Input.reset();
+	G.Anim.running.clear();
+	canvas = new G.Canvas(new G.SimpleSkin(new G.Renderer()));
+	canvas.setSize(1000, 800);
+});
+
+const frame = (seconds = 0.016) => { now += seconds; canvas.doThink(); if (canvas.needsRedraw) canvas.renderCanvas(); };
+const settle = () => { for (let i = 0; i < 8; i++) frame(); };
+const centre = c => { const p = c.localPosToCanvas(0, 0); return [p.x + (c.width >> 1), p.y + (c.height >> 1)]; };
+const press = (k, mods = []) => {
+	for (const m of mods) canvas.inputKey(m, true);
+	canvas.inputKey(k, true);
+	now += 0.01;
+	canvas.inputKey(k, false);
+	for (const m of mods) canvas.inputKey(m, false);
+	settle();
+};
+const type = text => { for (const ch of text) { canvas.inputCharacter(ch); now += 0.05; } };
+const ctrl = ch => { canvas.inputKey(Key.Control, true); canvas.inputCharacter(ch); canvas.inputKey(Key.Control, false); };
+const drag = (x, y, dx, dy, pointer = 'mouse') => {
+	canvas.inputMouseMoved(x, y, 0, 0);
+	canvas.inputMouseButton(0, true, pointer);
+	for (let i = 1; i <= 5; i++) { now += 0.016; canvas.inputMouseMoved(x + (dx * i) / 5, y + (dy * i) / 5, 0, 0); }
+	canvas.inputMouseButton(0, false, pointer);
+};
+
+test('colours parse from CSS-like strings, arrays and three.js-style objects', () => {
+	assert.equal(Color.from('#abc').toHex(true), '#aabbccff');
+	assert.equal(Color.from('#11223344').toHex(true), '#11223344');
+	assert.equal(Color.from('rgba(10,20,30,0.5)').toHex(true), '#0a141e7f');
+	assert.equal(Color.from([1, 2, 3]).toHex(), '#010203');
+	assert.equal(Color.from({ r: 1, g: 0.5, b: 0 }).toHex(), '#ff7f00');
+	assert.equal(Color.from('nonsense', null), null);
+});
+
+test('number fields evaluate arithmetic safely', () => {
+	const f = G.Utility.evaluateExpression;
+	assert.equal(f('1+2*3'), 7);
+	assert.equal(f('2^3^2'), 512);
+	assert.equal(f('-(4)/2'), -2);
+	assert.equal(f('sin(pi/2)'), 1);
+	assert.equal(f('max(1, 5, 3)'), 5);
+	assert.ok(Number.isNaN(f('alert(1)')));
+	assert.ok(Number.isNaN(f('12 px')));
+});
+
+test('scroll controls: exact wheel steps, horizontal wheel, ensureVisible, touch pan with momentum', () => {
+	const sc = new G.ScrollControl(canvas);
+	sc.setBounds(10, 10, 200, 150);
+	const items = [];
+	for (let i = 0; i < 20; i++) items.push(new G.Button(sc).set({ text: `b${i}`, x: i * 30, y: i * 25, width: 100, height: 20 }));
+	settle();
+	assert.deepEqual(sc.scrollRange, [485, 360]);
+	canvas.inputMouseMoved(50, 50, 0, 0);
+	assert.ok(canvas.inputMouseWheel(-120, 0));
+	assert.equal(sc.scrollY, 60);
+	assert.ok(canvas.inputMouseWheel(0, -120));
+	assert.equal(sc.scrollX, 60);
+	items[19].scrollIntoView();
+	assert.deepEqual([sc.scrollX, sc.scrollY], [485, 360]);
+
+	sc.scrollX = sc.scrollY = 0;
+	settle();
+	drag(100, 100, 0, -50, 'touch');
+	assert.equal(sc.scrollY, 50, 'the content follows the finger');
+	assert.ok(items.every(b => !b.isDepressed), 'the press under the finger was cancelled');
+	const y = sc.scrollY;
+	for (let i = 0; i < 30; i++) frame();
+	assert.ok(sc.scrollY > y + 20, 'the flick keeps scrolling');
+});
+
+test('text box: undo groups words, redo, word movement and deletion, double and triple click', () => {
+	const tb = new G.TextBox(canvas);
+	tb.setBounds(10, 10, 300, 20);
+	settle();
+	tb.focus();
+	type('hello world foo');
+	ctrl('Z');
+	assert.equal(tb.text, 'hello world ');
+	ctrl('Z');
+	assert.equal(tb.text, 'hello ');
+	ctrl('Y');
+	assert.equal(tb.text, 'hello world ');
+	tb.text = 'hello world foo';
+	assert.equal(tb.canUndo, false, 'setting the text starts a new history');
+	tb.moveCaretToEnd();
+	press(Key.Left, [Key.Control]);
+	assert.equal(tb.cursorPos, 12);
+	press(Key.Left, [Key.Control]);
+	assert.equal(tb.cursorPos, 6);
+	press(Key.Right, [Key.Control]);
+	assert.equal(tb.cursorPos, 12);
+	tb.moveCaretToEnd();
+	press(Key.Backspace, [Key.Control]);
+	assert.equal(tb.text, 'hello world ');
+	tb.onSelectAll();
+	type('X');
+	assert.equal(tb.text, 'X');
+	ctrl('Z');
+	assert.equal(tb.text, 'hello world ', 'typing over a selection is one step');
+
+	tb.text = 'abc def';
+	settle();
+	const p = tb._text.localPosToCanvas(tb._text.getCharacterPosition(5).x, 2);
+	canvas.inputMouseMoved(p.x, p.y + 4, 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false); now += 0.1;
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	assert.equal(tb.selection, 'def');
+	now += 0.1;
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	assert.equal(tb.selection, 'abc def');
+});
+
+test('menus from the keyboard: Alt, arrows, submenus, Escape levels, focus returns', () => {
+	const tb = new G.TextBox(canvas);
+	tb.setBounds(300, 300, 100, 20);
+	const strip = new G.MenuStrip(canvas);
+	const file = strip.addItem('File'), edit = strip.addItem('Edit');
+	const log = [];
+	file.menu.addItem('New').setAction(() => log.push('new'));
+	const recent = file.menu.addItem('Recent');
+	recent.menu.addItem('a.txt').setAction(() => log.push('a'));
+	edit.menu.addItem('Undo').setAction(() => log.push('undo'));
+	settle();
+	tb.focus();
+	press(Key.Alt);
+	assert.equal(State.keyboardFocus, strip);
+	assert.equal(strip.highlighted, file);
+	press(Key.Down);
+	assert.ok(file.isMenuOpen);
+	assert.equal(State.keyboardFocus, file.menu);
+	press(Key.Down);
+	press(Key.Right);
+	assert.ok(recent.isMenuOpen);
+	assert.equal(recent.menu.highlighted.text, 'a.txt');
+	press(Key.Left);
+	assert.ok(!recent.isMenuOpen);
+	assert.equal(State.keyboardFocus, file.menu);
+	press(Key.Right);
+	press(Key.Right);
+	assert.ok(edit.isMenuOpen && !file.isMenuOpen, 'right from a leaf moves to the next menu');
+	press(Key.Return);
+	assert.deepEqual(log, ['undo']);
+	assert.equal(State.keyboardFocus, tb, 'choosing gives the keyboard back');
+	press(Key.F10);
+	press(Key.Return);
+	press(Key.Escape);
+	assert.equal(State.keyboardFocus, strip, 'Escape from a menu returns to the bar');
+	press(Key.Escape);
+	assert.equal(State.keyboardFocus, tb);
+});
+
+test('combo box: type to select, Alt+Down/F4 open, Escape returns focus', () => {
+	const combo = new G.ComboBox(canvas);
+	combo.setBounds(10, 100, 100, 20);
+	for (const n of ['Apple', 'Banana', 'Blueberry', 'Cherry']) combo.addItem(n, n);
+	settle();
+	combo.focus();
+	canvas.inputCharacter('b');
+	assert.equal(combo.value, 'Banana');
+	canvas.inputCharacter('b');
+	assert.equal(combo.value, 'Blueberry', 'repeating a letter cycles');
+	now += 2;
+	canvas.inputCharacter('c');
+	assert.equal(combo.value, 'Cherry');
+	press(Key.F4);
+	assert.ok(combo.isMenuOpen);
+	assert.equal(combo._menu.highlighted.text, 'Cherry');
+	press(Key.Up);
+	press(Key.Return);
+	assert.equal(combo.value, 'Blueberry');
+	assert.equal(State.keyboardFocus, combo);
+	press(Key.Down, [Key.Alt]);
+	assert.ok(combo.isMenuOpen);
+	press(Key.Escape);
+	assert.ok(!combo.isMenuOpen);
+	assert.equal(State.keyboardFocus, combo);
+});
+
+test('modal windows keep Tab inside and close on Escape', () => {
+	const outside = new G.TextBox(canvas);
+	outside.setBounds(0, 0, 100, 20);
+	const win = new G.WindowControl(canvas);
+	win.setBounds(100, 100, 200, 150);
+	const a = new G.TextBox(win).set({ dock: Pos.Top });
+	new G.TextBox(win).set({ dock: Pos.Top });
+	win.makeModal(true);
+	settle();
+	a.focus();
+	for (let i = 0; i < 4; i++) press(Key.Tab);
+	assert.ok(win.contains(State.keyboardFocus));
+	press(Key.Escape);
+	assert.ok(win.hidden);
+});
+
+test('data grid: 200k rows, sorting, filtering, selection, header resizing', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(0, 0, 400, 300);
+	grid.multiSelect = true;
+	grid.columns = [{ title: 'Id', key: 'id', width: 60 }, { title: 'Name', key: 'name' }, { title: 'Size', key: 'size', width: 80, format: v => v.toFixed(1) }];
+	const rows = [];
+	for (let i = 0; i < 200000; i++) rows.push({ id: i, name: `item ${(i * 7919) % 200000}`, size: (i * 31 % 1000) / 10 });
+	grid.rows = rows;
+	settle();
+	assert.equal(grid.rowCount, 200000);
+	assert.ok(grid._body._pool.length < 30, 'only visible rows exist as controls');
+	grid.sortBy('name', -1);
+	assert.equal(grid.view[0].name, 'item 199999', 'natural order: 199999 after 99999');
+	grid.sortBy('size', 1);
+	assert.ok(grid.view[0].size <= grid.view[1].size);
+	grid.filter = 'item 19';
+	assert.equal(grid.rowCount, 11111);
+	grid.filter = null;
+	settle();
+	grid.focus();
+	press(Key.Down);
+	press(Key.Down, [Key.Shift]);
+	press(Key.Down, [Key.Shift]);
+	assert.equal(grid.selectedRows.length, 3);
+	press(Key.End);
+	assert.ok(grid.controlForRow(grid.view.at(-1)), 'End scrolls the last row into view');
+	const header = grid._header.children[1];
+	const p = header.localPosToCanvas(header.width - 2, 5), before = grid.columns[1].w;
+	drag(p.x, p.y, 120, 0);
+	settle();
+	assert.equal(grid.columns[1].w, before + 120);
+	const id = grid._header.children[0];
+	canvas.inputMouseMoved(...centre(id), 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	settle();
+	assert.deepEqual([grid.sortColumn.title, grid.sortDirection], ['Id', 1]);
+});
+
+test('list box keeps the GWEN API on top of the grid', () => {
+	const lb = new G.ListBox(canvas);
+	lb.setBounds(0, 0, 200, 100);
+	lb.columnCount = 2;
+	const row = lb.addItem('Fresh Kippers', 'kippers');
+	row.setCellText(1, 'Aldi');
+	const combo = new G.ComboBox(canvas);
+	row.setCellContents(1, combo, true);
+	settle();
+	assert.equal(lb.table.rowCount, 1);
+	assert.equal(row.getText(1), 'Aldi');
+	assert.equal(combo.parent.parent, lb.controlForRow(row), 'cell controls ride on the row control');
+	row.doSelect();
+	assert.equal(lb.selectedRowName, 'kippers');
+	lb.removeItem(row);
+	assert.ok(row.disposed && combo.disposed);
+});
+
+test('tree view: huge trees, keyboard expansion, models over plain objects', () => {
+	const tv = new G.TreeView(canvas);
+	tv.setBounds(0, 0, 300, 300);
+	let n = 0;
+	const build = (node, depth) => { for (let i = 0; i < 10; i++) { const c = node.add(`node ${n++}`); if (depth < 4) build(c, depth + 1); } };
+	build(tv.root, 0);
+	settle();
+	assert.equal(tv.rowCount, 10);
+	tv.expandAll();
+	settle();
+	assert.equal(tv.rowCount, 111110);
+	assert.ok(tv._pool.length < 30);
+	tv.collapseAll();
+	settle();
+	tv.focus();
+	press(Key.Down);
+	press(Key.Right);
+	assert.equal(tv.rowCount, 20, 'Right opens');
+	press(Key.Right);
+	assert.equal(tv.selectedNode.text, tv.root.children[0].children[0].text, 'Right again steps into the node');
+	press(Key.Left);
+	assert.equal(tv.selectedNode, tv.root.children[0], 'Left steps out');
+	const scene = { name: 'Scene', children: [{ name: 'Camera', children: [] }, { name: 'Group', children: [{ name: 'Mesh', children: [] }] }] };
+	tv.setModel(scene, { children: o => o.children, text: o => o.name });
+	settle();
+	tv.select(scene.children[1].children[0]);
+	assert.deepEqual(tv.entries.map(e => e.node.name), ['Camera', 'Group', 'Mesh']);
+});
+
+test('console: levels, filtering, collapsed repeats, trimming, copying', () => {
+	const con = new G.Console(canvas);
+	con.setBounds(0, 0, 400, 300);
+	con.maxEntries = 1000;
+	settle();
+	for (let i = 0; i < 3000; i++) con.log(`message ${i % 100}`, ['info', 'warn', 'error', 'debug'][i % 4]);
+	settle();
+	assert.ok(con.entries.length <= 1000 + 64);
+	con.log('same');
+	con.log('same');
+	assert.equal(con.entries.at(-1).count, 2);
+	con.filterText = 'message 42';
+	assert.ok(con.visibleEntries.every(e => e.text === 'message 42'));
+	con.setLevelVisible('error', false);
+	assert.equal(con.visibleEntries.length, 0);
+	con.setLevelVisible('error', true);
+	con.filterText = '';
+	con.selectAll();
+	con.copySelection();
+	assert.ok(Platform.clipboard.split('\n').length > 100);
+});
+
+test('spin box: drag to scrub, click to type an expression, units and steps', () => {
+	const sb = new G.SpinBox(canvas);
+	sb.setBounds(400, 10, 80, 20);
+	sb.step = 0.5;
+	sb.unit = ' m';
+	settle();
+	assert.equal(sb.text, '0.0 m');
+	const [x, y] = centre(sb);
+	drag(x, y, 20, 0);
+	settle();
+	assert.equal(sb.value, 10);
+	assert.ok(!sb.hasFocus, 'a drag does not start editing');
+	canvas.inputMouseMoved(x, y, 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	settle();
+	assert.ok(sb.hasFocus, 'a click does');
+	sb.onSelectAll();
+	type('2*pi');
+	press(Key.Return);
+	assert.ok(Math.abs(sb.value - 2 * Math.PI) < 1e-9);
+	press(Key.Up);
+	assert.ok(Math.abs(sb.value - (2 * Math.PI + 0.5)) < 1e-9);
+});
+
+test('toggle switch, knob, calendar, date picker, split button', async () => {
+	const ts = new G.ToggleSwitch(canvas);
+	ts.setBounds(10, 10, 120, 20);
+	settle();
+	canvas.inputMouseMoved(...centre(ts), 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	for (let i = 0; i < 20; i++) frame();
+	assert.ok(ts.checked);
+	assert.equal(ts._t, 1, 'the knob animated across');
+
+	const kn = new G.Knob(canvas);
+	kn.setBounds(200, 10, 40, 40);
+	kn.max = 10;
+	settle();
+	const [kx, ky] = centre(kn);
+	drag(kx, ky, 0, -100);
+	assert.equal(kn.value, 5, 'dragging up half the drag range turns half way');
+
+	const cal = new G.Calendar(canvas);
+	cal.setPos(400, 80);
+	cal.value = new Date(2026, 10, 25);
+	settle();
+	cal.focus();
+	press(Key.Right);
+	press(Key.Down);
+	press(Key.PageDown);
+	assert.equal(cal.value.toDateString(), new Date(2027, 0, 3).toDateString());
+
+	const dp = new G.DatePicker(canvas);
+	dp.setBounds(400, 400, 130, 20);
+	dp.value = new Date(2026, 1, 28);
+	settle();
+	dp.toggleCalendar();
+	settle();
+	assert.ok(dp.isOpen);
+	press(Key.Right);
+	press(Key.Return);
+	assert.equal(dp.text, '2026-03-01');
+	assert.ok(!dp.isOpen);
+	assert.equal(State.keyboardFocus, dp);
+
+	const sp = new G.SplitButton(canvas);
+	sp.setBounds(600, 320, 120, 20);
+	const picked = [];
+	sp.menu.addItem('Other').setAction(() => picked.push('other'));
+	sp.onPress.add(() => picked.push('main'));
+	settle();
+	sp.button.press();
+	sp.openMenu(true);
+	settle();
+	press(Key.Return);
+	assert.deepEqual(picked, ['main', 'other']);
+});
+
+test('dialogs resolve promises; toasts stack and expire', async () => {
+	const prompt = G.Dialogs.prompt(canvas, 'Name?', 'Bob');
+	settle();
+	type('Alice');
+	press(Key.Return);
+	assert.equal(await prompt, 'Alice');
+	const confirm = G.Dialogs.confirm(canvas, 'Sure?');
+	settle();
+	press(Key.Escape);
+	assert.equal(await confirm, false);
+	G.Toast.show(canvas, 'First', { duration: 1 });
+	G.Toast.show(canvas, 'Second, a longer message that wraps onto a second line of the toast', { duration: 1, title: 'Note' });
+	settle();
+	const stack = canvas.children.find(c => c.corner);
+	assert.equal(stack.children.length, 2);
+	const [older, newer] = stack.children;
+	assert.ok(newer.y < older.y, 'the newest toast is nearest the corner');
+	for (let i = 0; i < 100; i++) frame(0.02);
+	assert.equal(stack.children.length, 0);
+});
+
+test('curve and gradient editors interpolate and edit', () => {
+	const curve = new G.CurveEditor(canvas);
+	curve.setBounds(0, 0, 200, 140);
+	curve.points = [{ x: 0, y: 0 }, { x: 0.3, y: 0.9 }, { x: 1, y: 1 }];
+	const samples = curve.sample(64);
+	assert.ok(samples.every((v, i) => i === 0 || v >= samples[i - 1] - 1e-9), 'monotone data gives a monotone curve');
+	assert.ok(Math.max(...samples) <= 1 + 1e-9, 'no overshoot');
+	settle();
+	curve.focus();
+	curve.onMouseDoubleClickLeft(...centre(curve));
+	assert.equal(curve.points.length, 4);
+	const grad = new G.GradientEditor(canvas);
+	grad.stops = [{ t: 0, color: '#ff0000' }, { t: 1, color: '#0000ff80' }];
+	assert.equal(grad.evaluate(0.5).toHex(true), '#7f007fbf');
+	assert.equal(grad.toArray(4).length, 16);
+});
+
+test('tweak panel binds properties of every kind, saves, loads and resets', () => {
+	const params = { exposure: 1, count: 3, enabled: true, name: 'hi', mode: 'b', tint: '#ff8800', fog: { r: 1, g: 0.5, b: 0, a: 0.5 }, pos: { x: 1, y: 2, z: 3 }, run() { this.count = 0; } };
+	const panel = new G.TweakPanel(canvas, { title: 'Test' });
+	const exposure = panel.add(params, 'exposure', 0, 4);
+	const count = panel.add(params, 'count').step(1);
+	panel.add(params, 'enabled');
+	panel.add(params, 'name');
+	panel.add(params, 'mode', ['a', 'b', 'c']);
+	panel.add(params, 'tint');
+	panel.addColor(params, 'fog');
+	panel.addFolder('Transform').add(params, 'pos');
+	panel.add(params, 'run');
+	const changes = [];
+	panel.onChange.add((_p, e) => changes.push(e.property));
+	settle();
+	assert.deepEqual(panel.controllers.map(c => c.kind), ['number', 'number', 'boolean', 'string', 'option', 'color', 'color', 'function', 'vector']);
+	const slider = exposure._slider, p = slider.localPosToCanvas(0, slider.height / 2);
+	canvas.inputMouseMoved(p.x + slider.width * 0.25, p.y, 0, 0);
+	canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+	assert.equal(params.exposure, 1);
+	params.count = 7;
+	count.listen();
+	settle();
+	assert.equal(count._box.text, '7');
+	const saved = panel.save();
+	params.exposure = 0;
+	params.pos.x = 9;
+	panel.load(saved);
+	assert.deepEqual([params.exposure, params.pos.x], [1, 1]);
+	panel.reset();
+	assert.deepEqual(params.fog, { r: 1, g: 0.5, b: 0, a: 0.5 }, 'reset restores colours exactly');
+	assert.ok(changes.includes('exposure'));
+});
+
+test('build() creates controls from descriptions; Layout saves and restores docks and windows', () => {
+	const refs = {};
+	let pressed = 0;
+	const win = G.build(canvas, {
+		type: 'WindowControl', title: 'Export', bounds: [40, 40, 320, 220], name: 'export',
+		children: [
+			{ type: 'TextBox', name: 'file', dock: 'Top', text: 'scene.glb', textColor: '#ff0000' },
+			{ type: 'ComboBox', name: 'fmt', dock: 'Top', items: ['glTF', 'OBJ'] },
+			{ type: 'HorizontalSlider', name: 'q', dock: 'Top', setRange: [0, 10], value: 5 },
+			{ type: 'TabControl', dock: 'Fill', children: [{ tab: 'One', children: [{ type: 'Button', name: 'inner', dock: 'Top' }] }] },
+			{ type: 'Button', name: 'ok', text: 'Export', dock: 'Bottom', on: { press: () => pressed++ } },
+		],
+	}, refs);
+	settle();
+	assert.deepEqual([refs.file.text, refs.file.textColor.toHex(), refs.fmt.value, refs.q.value, win.title], ['scene.glb', '#ff0000', 'glTF', 5, 'Export']);
+	refs.ok.press();
+	assert.equal(pressed, 1);
+	assert.ok(refs.inner.visible);
+
+	const dock = new G.DockBase(canvas);
+	dock.dock = Pos.Fill;
+	for (const [name, side] of [['A', 'leftDock'], ['B', 'leftDock'], ['C', 'bottomDock']]) {
+		const page = new G.Base(canvas);
+		page.name = `page${name}`;
+		dock[side].tabControl.addPage(name, page);
+	}
+	dock.leftDock.width = 180;
+	settle();
+	const state = JSON.parse(JSON.stringify(G.Layout.save(canvas, dock)));
+	dock.bottomDock.tabControl.addPage(dock.leftDock.tabControl.getTab(1));
+	dock.leftDock.width = 300;
+	win.setPos(500, 500);
+	settle();
+	G.Layout.restore(canvas, state, dock);
+	settle();
+	assert.deepEqual(dock.leftDock.tabControl.tabStrip.buttons.map(b => b.text), ['A', 'B']);
+	assert.deepEqual(dock.bottomDock.tabControl.tabStrip.buttons.map(b => b.text), ['C']);
+	assert.deepEqual([dock.leftDock.width, win.x, win.y], [180, 40, 40]);
+});
+
+test('inspector shows the tree and edits properties through the factory', () => {
+	const tb = new G.TextBox(canvas).set({ text: 'scene.glb' });
+	tb.setBounds(10, 10, 100, 20);
+	const inspector = G.Inspector.attach(canvas, { visible: true });
+	settle();
+	inspector.select(tb);
+	settle();
+	assert.equal(inspector.tree.selectedNode, tb);
+	const row = inspector.props.find('TextBox properties').find('Text');
+	row.value = 'other.glb';
+	assert.equal(tb.text, 'other.glb');
+	assert.ok(!inspector.tree.entries.some(e => e.node === inspector.window), 'the inspector hides itself from the tree');
+});
+
+test('themes are data: applying one restyles, and canvases re-measure and redraw', () => {
+	const skin = new G.FlatSkin(new G.Renderer(), 'light');
+	canvas.setSkin(skin, true);
+	const label = new G.Label(canvas).set({ text: 'Hi' });
+	settle();
+	const before = label.textColor.toHex();
+	skin.applyTheme(G.FlatThemes.dark);
+	assert.notEqual(label.textColor.toHex(), before, 'text colours follow the theme');
+	canvas.doThink();
+	assert.ok(canvas.layoutPasses > 0 && canvas.needsRedraw, 'the canvas noticed the new revision');
+	const theme = JSON.parse(JSON.stringify(skin.theme()));
+	assert.equal(theme.palette.accent, G.FlatThemes.dark.palette.accent);
+	skin.applyTheme({ palette: { accent: '#00ff00' } });
+	assert.equal(skin.colors.accent.toHex(), '#00ff00');
+});
+
+test('tooltips wait before showing', () => {
+	const b = new G.Button(canvas).set({ text: 'x' });
+	b.setBounds(10, 10, 50, 20);
+	b.setToolTip('tip');
+	settle();
+	canvas.inputMouseMoved(...centre(b), 0, 0);
+	assert.ok(!G.ToolTip.active);
+	now += 0.6;
+	assert.ok(G.ToolTip.active);
+});
+
+test('a long touch press opens what a right click would', () => {
+	const b = new G.Button(canvas).set({ text: 'x' });
+	b.setBounds(10, 10, 80, 30);
+	let right = 0;
+	b.onRightPress.add(() => right++);
+	settle();
+	canvas.inputMouseMoved(...centre(b), 0, 0);
+	canvas.inputMouseButton(0, true, 'touch');
+	for (let i = 0; i < 40; i++) frame(0.02);
+	canvas.inputMouseButton(0, false, 'touch');
+	assert.equal(right, 1);
+	assert.ok(!b.isDepressed);
+});
+
+test('tweak panel contents span the full width, and make room for the scroll bar only while it shows', () => {
+	const params = { a: 1, b: true };
+	const panel = new G.TweakPanel(canvas, { title: 'Scene', maxHeight: 200 });
+	panel.setPos(10, 10);
+	panel.add(params, 'a', 0, 4);
+	const folder = panel.addFolder('More');
+	for (let i = 0; i < 12; i++) folder.add(params, 'b').name(`flag ${i}`);
+	folder.close();
+	settle();
+	const scroll = panel._scroll;
+	assert.ok(scroll._vbar.hidden);
+	assert.equal(panel.root.width, scroll.width, 'no gap on the right without a scroll bar');
+	assert.equal(panel.root._header.width, scroll.width);
+	folder.open();
+	settle();
+	assert.ok(!scroll._vbar.hidden, 'too tall: the scroll bar shows');
+	assert.equal(panel.root.width, scroll.width - scroll._vbar.width);
+	folder.close();
+	settle();
+	assert.equal(panel.root.width, scroll.width, 'and the contents widen again when it goes');
+});
+
+test('menu text stays in one column when an icon finishes loading after the item was added', () => {
+	const r = canvas.skin.renderer, pending = [];
+	r.loadTexture = name => { const t = new G.Texture(name); pending.push(t); return t; };
+	const menu = new G.Menu(canvas);
+	const withIcon = menu.addItem('New', 'new.png'), plain = menu.addItem('Save');
+	for (const t of pending) { t.width = t.height = 16; t.loaded = true; t.onLoad.call(t); }
+	settle();
+	assert.equal(withIcon.textPadding.left, plain.textPadding.left);
+	// An icon wider than the gutter still pushes its own text clear.
+	const wide = menu.addItem('Wide', 'wide.png');
+	const t = pending.at(-1);
+	t.width = 40; t.height = 16; t.loaded = true; t.onLoad.call(t);
+	settle();
+	assert.ok(wide.textPadding.left >= 40);
+});
+
+test('the colour editor keeps its cursors whole at the ends of their range', () => {
+	const editor = new G.ColorEditor(canvas);
+	editor.setPos(100, 100);
+	const r = canvas.skin.renderer, shapes = [];
+	const circle = r.drawCircle.bind(r), rounded = r.drawRoundedRect.bind(r);
+	r.drawCircle = (cx, cy, rad, ...rest) => { shapes.push([cx - rad, cy - rad, cx + rad, cy + rad, r.offsetX]); return circle(cx, cy, rad, ...rest); };
+	r.drawRoundedRect = (x, y, w, h, ...rest) => { shapes.push([x, y, x + w, y + h, r.offsetX]); return rounded(x, y, w, h, ...rest); };
+	for (const colour of ['#ffffff', '#ff0000', '#000000', '#ff00ff00']) {
+		shapes.length = 0;
+		editor.setColor(colour);
+		canvas.renderCanvas();
+		const mine = shapes.filter(s => s[4] === 100);
+		assert.ok(mine.length >= 3);
+		for (const [x0, y0, x1, y1] of mine) {
+			assert.ok(x0 >= 0 && y0 >= 0 && x1 <= editor.width && y1 <= editor.height, `${colour}: ${[x0, y0, x1, y1]}`);
+		}
+	}
+});
+
+test('open menus close when the canvas is resized or rescaled', () => {
+	const combo = new G.ComboBox(canvas);
+	combo.setBounds(50, 50, 200, 20);
+	combo.addItem('One');
+	combo.addItem('Two');
+	settle();
+	combo.openList();
+	assert.ok(combo.isMenuOpen);
+	canvas.setSize(900, 700);
+	assert.ok(!combo.isMenuOpen);
+	combo.openList();
+	canvas.scale = 1.5;
+	assert.ok(!combo.isMenuOpen);
+});
+
+// ------------------------------------------------------------------------------------------------
+// Second review pass
+
+const clickAt = (x, y, button = 0, pointer = 'mouse') => {
+	canvas.inputMouseMoved(x, y, 0, 0);
+	canvas.inputMouseButton(button, true, pointer);
+	now += 0.02;
+	canvas.inputMouseButton(button, false, pointer);
+	settle();
+};
+const click = c => clickAt(...centre(c));
+const tap = key => { canvas.inputKey(key, true); now += 0.01; canvas.inputKey(key, false); };
+
+test('scroll bars go when the content shrinks to fit, in both directions at once', () => {
+	const sc = new G.ScrollControl(canvas);
+	sc.setBounds(10, 10, 100, 100);
+	sc.innerPanel.margin = 0;
+	const content = new G.Base(sc);
+	content.setBounds(0, 0, 200, 200);
+	settle();
+	assert.deepEqual([sc.verticalScrollBar.hidden, sc.horizontalScrollBar.hidden], [false, false]);
+	// Fits the view, but would not fit beside either bar: the bars must not keep each other alive.
+	content.setSize(95, 95);
+	settle();
+	assert.deepEqual([sc.verticalScrollBar.hidden, sc.horizontalScrollBar.hidden], [true, true]);
+	content.setSize(95, 300);
+	settle();
+	assert.deepEqual([sc.verticalScrollBar.hidden, sc.horizontalScrollBar.hidden], [false, false], 'the vertical bar leaves 85 px for 95');
+	content.setSize(80, 300);
+	settle();
+	assert.deepEqual([sc.verticalScrollBar.hidden, sc.horizontalScrollBar.hidden], [false, true]);
+});
+
+test('the scroll position is kept in pixels when the content or the view changes size', () => {
+	const list = new G.ListBox(canvas);
+	list.setBounds(10, 10, 200, 200);
+	for (let i = 0; i < 100; i++) list.addItem(`Row ${i}`);
+	settle();
+	const body = list.children.find(c => c.scrollRange);
+	body.scrollY = 500;
+	settle();
+	const top = body.visibleRange[0];
+	for (let i = 0; i < 100; i++) list.addItem(`More ${i}`);
+	settle();
+	assert.equal(Math.round(body.scrollY), 500, 'rows added below do not move the view');
+	assert.equal(body.visibleRange[0], top);
+	list.setSize(200, 320);
+	settle();
+	assert.equal(Math.round(body.scrollY), 500, 'nor does resizing the list');
+
+	// scrollToBottom() pins the end until the user scrolls away from it.
+	const sc = new G.ScrollControl(canvas);
+	sc.setBounds(300, 10, 100, 100);
+	sc.innerPanel.margin = 0;
+	const content = new G.Base(sc);
+	content.setBounds(0, 0, 50, 400);
+	settle();
+	sc.scrollToBottom();
+	content.setSize(50, 900);
+	settle();
+	assert.equal(Math.round(sc.scrollY), sc.scrollRange[1], 'still at the end after the content grew');
+	sc.scrollY = 200;
+	settle();
+	content.setSize(50, 1500);
+	settle();
+	assert.equal(Math.round(sc.scrollY), 200, 'unpinned by scrolling');
+});
+
+test('a disabled control takes no input, and neither does anything inside it', () => {
+	const box = new G.TextBox(canvas);
+	box.setBounds(10, 10, 200, 22);
+	box.text = 'abc';
+	box.disabled = true;
+	settle();
+	click(box);
+	type('7');
+	assert.equal(box.text, 'abc');
+	assert.notEqual(State.keyboardFocus, box);
+	box.focus();
+	assert.notEqual(State.keyboardFocus, box, 'cannot be focused from code either');
+
+	const panel = new G.Base(canvas);
+	panel.setBounds(10, 50, 300, 100);
+	const button = new G.Button(panel);
+	button.setBounds(10, 10, 100, 22);
+	let pressed = 0, shortcut = 0;
+	button.onPress.add(() => pressed++);
+	button.addAccelerator('Ctrl + B', () => shortcut++);
+	const field = new G.TextBox(panel);
+	field.setBounds(10, 40, 100, 22);
+	settle();
+	click(field);
+	assert.equal(State.keyboardFocus, field);
+	panel.disabled = true;
+	assert.equal(State.keyboardFocus, null, 'the focus leaves what is disabled');
+	assert.ok(button.disabled && field.disabled, 'reads as disabled through its parent');
+	click(button);
+	canvas.inputKey(Key.Control, true); canvas.inputCharacter('B'); canvas.inputKey(Key.Control, false);
+	assert.deepEqual([pressed, shortcut], [0, 0]);
+	assert.equal(canvas.tabOrder.includes(field), false);
+	panel.disabled = false;
+	click(button);
+	canvas.inputKey(Key.Control, true); canvas.inputCharacter('B'); canvas.inputKey(Key.Control, false);
+	assert.deepEqual([pressed, shortcut], [1, 1]);
+
+	// The wheel over a disabled row still scrolls the list it is in.
+	const sc = new G.ScrollControl(canvas);
+	sc.setBounds(400, 10, 100, 100);
+	const tall = new G.Button(sc);
+	tall.setBounds(0, 0, 60, 400);
+	tall.disabled = true;
+	settle();
+	canvas.inputMouseMoved(430, 40, 0, 0);
+	assert.equal(canvas.inputMouseWheel(-120), true);
+});
+
+test('Tab moves through sliders and check boxes instead of losing the focus on them', () => {
+	const a = new G.TextBox(canvas); a.setBounds(10, 10, 100, 22);
+	const slider = new G.HorizontalSlider(canvas); slider.setBounds(10, 40, 100, 22);
+	const check = new G.CheckBox(canvas); check.setBounds(10, 70, 15, 15); check.tabable = true;
+	const b = new G.TextBox(canvas); b.setBounds(10, 100, 100, 22);
+	settle();
+	a.focus();
+	const seen = [];
+	for (let i = 0; i < 4; i++) { tap(Key.Tab); settle(); seen.push(State.keyboardFocus); }
+	assert.deepEqual(seen, [slider, check, b, a]);
+	click(slider);
+	assert.equal(State.keyboardFocus, slider, 'clicking a slider gives it the keyboard');
+});
+
+test('a key release goes only to the control the key was pressed on', () => {
+	const opener = new G.Button(canvas);
+	opener.setBounds(10, 10, 100, 22);
+	opener.keyboardInputEnabled = true;
+	const field = new G.TextBox(canvas);
+	field.setBounds(10, 40, 100, 22);
+	let entered = 0;
+	field.onReturnPressed.add(() => entered++);
+	// Return goes down on the button, whose handler moves the focus to the text field...
+	opener.onKeyReturn = down => { if (down) field.focus(); return true; };
+	opener.focus();
+	canvas.inputKey(Key.Return, true);
+	assert.equal(State.keyboardFocus, field);
+	// ...which must not take the release for a Return of its own.
+	canvas.inputKey(Key.Return, false);
+	assert.equal(entered, 0);
+	tap(Key.Return);
+	assert.equal(entered, 1);
+});
+
+test('Space presses a button once, when released, however long it is held', () => {
+	const button = new G.Button(canvas);
+	button.setBounds(10, 10, 100, 22);
+	button.keyboardInputEnabled = true;
+	let pressed = 0;
+	button.onPress.add(() => pressed++);
+	button.focus();
+	canvas.inputKey(Key.Space, true);
+	for (let i = 0; i < 60; i++) frame(0.05);
+	assert.equal(pressed, 0, 'not on the way down, nor by key repeat');
+	canvas.inputKey(Key.Space, false);
+	assert.equal(pressed, 1);
+	// The host's own repeat is no different.
+	canvas.inputKey(Key.Space, true);
+	for (let i = 0; i < 5; i++) canvas.inputKey(Key.Space, true, true);
+	canvas.inputKey(Key.Space, false);
+	assert.equal(pressed, 2);
+	// Arrow keys do repeat, from the host as from the built-in timer.
+	const box = new G.TextBox(canvas);
+	box.setBounds(10, 40, 200, 22);
+	box.text = '0123456789';
+	box.focus();
+	box.select(10);
+	canvas.inputKey(Key.Left, true);
+	for (let i = 0; i < 3; i++) canvas.inputKey(Key.Left, true, true);
+	canvas.inputKey(Key.Left, false);
+	assert.equal(box.cursorPos, 6);
+});
+
+test('a modal window keeps shortcuts and the menu bar behind it out of reach', () => {
+	const strip = new G.MenuStrip(canvas);
+	const file = strip.addItem('File');
+	let saved = 0, inside = 0;
+	file.menu.addItem('Save', '', 'Ctrl + S').setAction(() => saved++);
+	settle();
+	const ctrlS = () => { canvas.inputKey(Key.Control, true); canvas.inputCharacter('S'); canvas.inputKey(Key.Control, false); settle(); };
+	ctrlS();
+	assert.equal(saved, 1);
+	const win = new G.WindowControl(canvas);
+	win.setBounds(100, 100, 200, 120);
+	win.addAccelerator('Ctrl + S', () => inside++);
+	win.makeModal();
+	settle();
+	ctrlS();
+	assert.deepEqual([saved, inside], [1, 1], 'the dialog got the shortcut, not the menu behind it');
+	tap(Key.F10);
+	assert.notEqual(State.keyboardFocus, strip);
+	win.closeButtonPressed();
+	settle();
+	ctrlS();
+	assert.equal(saved, 2);
+});
+
+test('Alt used in a shortcut does not also open the menu bar', () => {
+	const strip = new G.MenuStrip(canvas);
+	strip.addItem('File').menu.addItem('New');
+	let fired = 0;
+	canvas.addAccelerator('Alt + F', () => fired++);
+	settle();
+	canvas.inputKey(Key.Alt, true); canvas.inputCharacter('F'); canvas.inputKey(Key.Alt, false);
+	assert.equal(fired, 1);
+	assert.notEqual(State.keyboardFocus, strip);
+	tap(Key.Alt);
+	assert.equal(State.keyboardFocus, strip, 'Alt on its own still does');
+});
+
+test('shortcuts of a bare key fire, except while the key is being typed as text', () => {
+	let frames = 0, help = 0;
+	canvas.addAccelerator('F', () => frames++);
+	canvas.addAccelerator('?', () => help++);
+	const box = new G.TextBox(canvas);
+	box.setBounds(10, 10, 100, 22);
+	settle();
+	canvas.inputCharacter('f');
+	canvas.inputKey(Key.Shift, true); canvas.inputCharacter('?'); canvas.inputKey(Key.Shift, false);
+	assert.deepEqual([frames, help], [1, 1]);
+	box.focus();
+	canvas.inputCharacter('f');
+	assert.equal(frames, 1);
+	assert.equal(box.text, 'f');
+});
+
+test('a double click may land a few pixels from the first click', () => {
+	const button = new G.Button(canvas);
+	button.setBounds(10, 10, 100, 40);
+	let doubles = 0;
+	button.onDoubleClick.add(() => doubles++);
+	settle();
+	const twice = (dx, pointer) => {
+		canvas.inputMouseMoved(30, 30, 0, 0);
+		canvas.inputMouseButton(0, true, pointer); canvas.inputMouseButton(0, false, pointer);
+		now += 0.1;
+		canvas.inputMouseMoved(30 + dx, 30, 0, 0);
+		canvas.inputMouseButton(0, true, pointer); canvas.inputMouseButton(0, false, pointer);
+		now += 1;
+	};
+	twice(3, 'mouse');
+	assert.equal(doubles, 1);
+	twice(15, 'mouse');
+	assert.equal(doubles, 1, 'too far apart for a mouse');
+	twice(15, 'touch');
+	assert.equal(doubles, 2, 'but not for a finger');
+});
+
+test('a button released over nothing does not leave the mouse button down', () => {
+	// A plain panel: unlike a Button it does not capture the mouse while pressed.
+	const panel = new G.Base(canvas);
+	panel.setBounds(10, 10, 100, 22);
+	settle();
+	canvas.inputMouseMoved(20, 20, 0, 0);
+	canvas.inputMouseButton(1, true);
+	assert.equal(Input.isRightMouseDown, true);
+	canvas.inputMouseMoved(500, 500, 0, 0);
+	canvas.inputMouseButton(1, false);
+	assert.equal(Input.isRightMouseDown, false);
+});
+
+test('changes to hidden controls cost no frames until they show', () => {
+	const page = new G.Base(canvas);
+	page.setBounds(0, 0, 400, 300);
+	const plot = new G.Plot(page);
+	plot.setBounds(10, 10, 200, 80);
+	const label = new G.Label(page);
+	label.setBounds(10, 100, 200, 20);
+	settle();
+	page.hide();
+	settle();
+	assert.equal(canvas.needsRedraw, false);
+	for (let i = 0; i < 10; i++) {
+		plot.push(i);
+		label.text = `sample ${i}`;
+		now += 0.016;
+		canvas.doThink();
+		assert.equal(canvas.needsRedraw, false, 'nothing to draw');
+		assert.equal(canvas.layoutPasses, 0, 'nothing to lay out');
+	}
+	page.show();
+	assert.equal(canvas.needsRedraw, true);
+	settle();
+	assert.ok(label.textWidth > 20, 'the label was measured once it showed');
+	// Hiding something visible does take a frame.
+	plot.hide();
+	assert.equal(canvas.needsRedraw, true);
+});
+
+test('a tooltip covers what is inside its control, and goes when the pointer leaves', () => {
+	const row = new G.Base(canvas);
+	row.setBounds(10, 10, 200, 30);
+	row.toolTip = 'A row';
+	const inner = new G.Base(row);
+	inner.setBounds(5, 5, 100, 20);
+	const deep = new G.Button(inner);
+	deep.setBounds(2, 2, 50, 16);
+	const other = new G.Button(canvas);
+	other.setBounds(10, 100, 100, 22);
+	settle();
+	canvas.inputMouseMoved(20, 20, 0, 0);
+	assert.equal(G.ToolTip.owner, row, 'found two levels up');
+	now += 1;
+	assert.equal(G.ToolTip.active, true);
+	canvas.inputMouseMoved(180, 20, 0, 0);
+	assert.equal(G.ToolTip.owner, row);
+	assert.equal(G.ToolTip.active, true, 'moving from the child onto the row does not restart it');
+	canvas.inputMouseMoved(50, 110, 0, 0);
+	assert.equal(G.ToolTip.owner, null, 'not left showing over another control');
+
+	// A label lets the mouse through to what is under it, and can still have a tooltip.
+	const panel = new G.Base(canvas);
+	panel.setBounds(300, 10, 200, 60);
+	const label = new G.Label(panel);
+	label.text = 'Rows';
+	label.setBounds(10, 10, 100, 20);
+	label.toolTip = 'How many rows are shown';
+	settle();
+	canvas.inputMouseMoved(320, 28, 0, 0);
+	assert.equal(State.hoveredControl, panel, 'the panel has the mouse');
+	assert.equal(G.ToolTip.owner, label);
+	canvas.inputMouseMoved(480, 60, 0, 0);
+	assert.equal(G.ToolTip.owner, null);
+});
+
+test('text that is disabled is drawn in the disabled colour', () => {
+	const panel = new G.Base(canvas);
+	panel.setBounds(10, 10, 200, 100);
+	const label = new G.Label(panel);
+	label.text = 'Exposure';
+	const box = new G.TextBox(panel);
+	box.setBounds(0, 30, 100, 22);
+	settle();
+	assert.deepEqual([label._text.dimmed, box._text.dimmed], [false, false]);
+	panel.disabled = true;
+	assert.deepEqual([label._text.dimmed, box._text.dimmed], [true, true]);
+	panel.disabled = false;
+	assert.deepEqual([label._text.dimmed, box._text.dimmed], [false, false]);
+});
+
+test('a control faded out and shown again is opaque', () => {
+	const panel = new G.Base(canvas);
+	panel.setBounds(10, 10, 100, 100);
+	panel.fadeOut(0.1);
+	for (let i = 0; i < 20; i++) frame();
+	assert.equal(panel.hidden, true);
+	panel.show();
+	assert.equal(panel.opacity, 1);
+});
+
+test('number boxes do not rewrite what is being typed', () => {
+	const n = new G.NumericUpDown(canvas);
+	n.setBounds(10, 10, 100, 22);
+	n.min = -20; n.max = 100;
+	n.value = 5;
+	settle();
+	n.focus();
+	n.onSelectAll();
+	type('-');
+	assert.equal(n.text, '-', 'the minus sign stays while the number is still to come');
+	type('7');
+	assert.equal(n.text, '-7');
+	assert.equal(n.value, -7);
+	n.min = 10;
+	n.onSelectAll();
+	type('2');
+	assert.equal(n.text, '2', 'below the minimum, but "25" may be on its way');
+	type('5');
+	assert.equal(n.value, 25);
+	n.onSelectAll();
+	type('3');
+	n.blur();
+	assert.equal(n.text, '10', 'put right when editing ends');
+	assert.equal(n.value, 10);
+
+	const t = new G.TextBoxNumeric(canvas);
+	t.setBounds(10, 40, 100, 22);
+	t.text = '1.5';
+	t.focus();
+	t.onSelectAll();
+	type('-.25');
+	assert.equal(t.text, '-.25', 'typing over a selection that held the point and sign');
+	type('.');
+	assert.equal(t.text, '-.25', 'still only one point');
+});
+
+test('the caret moves over emoji and accents as single characters', () => {
+	const box = new G.TextBox(canvas);
+	box.setBounds(10, 10, 300, 22);
+	const thumb = '\u{1F44D}\u{1F3FD}', accented = 'é';
+	box.text = `a${thumb}${accented}`;
+	settle();
+	box.focus();
+	box.select(box.text.length);
+	tap(Key.Left);
+	assert.equal(box.cursorPos, 1 + thumb.length, 'before the letter and its accent');
+	tap(Key.Left);
+	assert.equal(box.cursorPos, 1, 'before the whole emoji');
+	tap(Key.Right);
+	assert.equal(box.cursorPos, 1 + thumb.length);
+	tap(Key.Backspace);
+	assert.equal(box.text, `a${accented}`, 'Backspace takes the emoji whole');
+	tap(Key.Delete);
+	assert.equal(box.text, 'a');
+});
+
+test('menus stay on the canvas, and are as tall as the items that show', () => {
+	const menu = new G.Menu(canvas);
+	const items = ['One', 'Two', 'Three', 'Four'].map(t => menu.addItem(t));
+	menu.open(990, 790);
+	settle();
+	assert.ok(menu.x + menu.width <= canvas.width && menu.y + menu.height <= canvas.height, `at ${menu.x},${menu.y}`);
+	const full = menu.height;
+	assert.equal(full, items.reduce((h, i) => h + i.height, 0));
+	items[1].hidden = true;
+	settle();
+	assert.equal(menu.height, full - items[1].height, 'a hidden item leaves no gap');
+
+	// A submenu with no room on the right opens on the left of its parent.
+	const parent = new G.Menu(canvas);
+	const more = parent.addItem('More');
+	more.menu.addItem('Inner item with a long caption');
+	parent.open(canvas.width - parent.width - 2, 100);
+	settle();
+	more.openMenu();
+	settle();
+	assert.ok(more.menu.x + more.menu.width <= parent.x + 2, `submenu at ${more.menu.x}, parent at ${parent.x}`);
+	canvas.closeMenus();
+
+	// A drop-down near the bottom opens upwards, the first time too.
+	const combo = new G.ComboBox(canvas);
+	combo.setBounds(10, canvas.height - 30, 150, 20);
+	for (let i = 0; i < 8; i++) combo.addItem(`Option ${i}`);
+	settle();
+	combo.openList();
+	settle();
+	const list = canvas.children.find(c => c.isMenu && !c.hidden);
+	assert.equal(list.y + list.height, combo.localPosToCanvas(0, 0).y, 'ends at the top of the box');
+	assert.ok(list.y >= 0 && list.height >= 8 * 18);
+});
+
+test('a window comes back inside when its parent shrinks', () => {
+	const win = new G.WindowControl(canvas);
+	win.setBounds(700, 600, 200, 120);
+	settle();
+	canvas.setSize(500, 400);
+	settle();
+	assert.ok(win.x + win.width <= 500 && win.y + win.height <= 400, `at ${win.x},${win.y}`);
+});
+
+test('a message box that is removed unanswered resolves as cancelled', async () => {
+	const answer = G.Dialogs.confirm(canvas, 'Discard?');
+	settle();
+	canvas.disposeChildren();
+	assert.equal(await answer, false);
+});
+
+test('a keyboard focus that is hidden is told that it lost the keyboard', () => {
+	const page = new G.Base(canvas);
+	page.setBounds(0, 0, 300, 200);
+	const box = new G.TextBox(page);
+	box.setBounds(10, 10, 100, 22);
+	let lost = 0;
+	box.onLostKeyboardFocus = () => lost++;
+	settle();
+	box.focus();
+	page.hide();
+	settle();
+	assert.equal(State.keyboardFocus, null);
+	assert.equal(lost, 1);
+});
+
+test('a listening tweak controller repaints only when its value changes', () => {
+	const params = { gain: 2, tint: '#336699' };
+	const panel = new G.TweakPanel(canvas, { title: 'T' });
+	panel.setPos(10, 10);
+	panel.add(params, 'gain', 0, 10).listen();
+	panel.addColor(params, 'tint').listen();
+	settle();
+	for (let i = 0; i < 10; i++) frame();
+	let drawn = 0;
+	for (let i = 0; i < 10; i++) { now += 0.016; canvas.doThink(); if (canvas.needsRedraw) { drawn++; canvas.renderCanvas(); } }
+	assert.equal(drawn, 0);
+	params.gain = 3;
+	now += 0.016; canvas.doThink();
+	assert.equal(canvas.needsRedraw, true);
+});
+
+test('a grid header pressed and released elsewhere does not sort', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(10, 10, 300, 200);
+	grid.columns = [{ title: 'Name', key: 'name', width: 100 }, { title: 'Size', key: 'size', width: 100 }];
+	grid.rows = [{ name: 'b', size: 2 }, { name: 'a', size: 1 }];
+	settle();
+	const header = grid._header.children[0], [x, y] = centre(header);
+	canvas.inputMouseMoved(x, y, 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseMoved(x, y + 150, 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(grid.sortColumn, null);
+	clickAt(x, y);
+	assert.equal(grid.sortColumn, grid.columns[0]);
+});
+
+test('typed arithmetic follows the usual precedence of signs and powers', () => {
+	const e = G.Utility.evaluateExpression;
+	assert.equal(e('-2^2'), -4);
+	assert.equal(e('2^-1'), 0.5);
+	assert.equal(e('2^3^2'), 512);
+	assert.equal(e('2*-3'), -6);
+	assert.equal(e('1 - -1'), 2);
+});

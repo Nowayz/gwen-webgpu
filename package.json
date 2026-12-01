@@ -1,0 +1,51 @@
+{
+	"name": "gwen-webgpu",
+	"version": "2.0.0",
+	"description": "The GWEN GUI toolkit rewritten in object-oriented JavaScript with a batched WebGPU renderer, extended for real-time graphics tools.",
+	"type": "module",
+	"main": "./src/index.js",
+	"module": "./src/index.js",
+	"types": "./types/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./types/index.d.ts",
+			"default": "./src/index.js"
+		},
+		"./src/*": "./src/*",
+		"./assets/*": "./assets/*"
+	},
+	"files": [
+		"src",
+		"types",
+		"assets",
+		"README.md",
+		"LICENSE"
+	],
+	"scripts": {
+		"test": "node --test test/*.test.mjs",
+		"test:browser": "python3 tools/browser_test.py",
+		"check": "tsc -p tsconfig.json",
+		"types": "tsc -p tsconfig.types.json",
+		"prepack": "npm run check && npm run types && npm test",
+		"test:fuzz": "node tools/fuzz.mjs"
+	},
+	"keywords": [
+		"gui",
+		"webgpu",
+		"gwen",
+		"ui",
+		"three.js",
+		"tweak",
+		"canvas",
+		"immediate"
+	],
+	"devDependencies": {
+		"@webgpu/types": "^0.1.74",
+		"three": "^0.187.0",
+		"typescript": "^7.0.2"
+	},
+	"engines": {
+		"node": ">=20"
+	},
+	"license": "MIT"
+}

@@ -1,0 +1,6 @@
+DefaultSkin.png is the skin sheet of GWEN (https://github.com/garrynewman/GWEN),
+Copyright (C) 2012 Garry Newman, distributed under the MIT License. It is data
+consumed by TexturedSkin; no GWEN source code is included in this project.
+
+DefaultSkin@2x.png is DefaultSkin.png resampled to twice its size by
+tools/make_2x_sheet.py, used to exercise high-density sheet support.

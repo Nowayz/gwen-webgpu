@@ -1,0 +1,87 @@
+import { Canvas } from '../controls/Canvas.js';
+import { WebGPURenderer } from '../render/WebGPURenderer.js';
+import { FlatSkin } from '../skin/FlatSkin.js';
+import { DomHost } from './DomHost.js';
+
+/**
+ * Draws a GWEN canvas into the frames of a three.js WebGPURenderer, on
+ * three's own GPUDevice and canvas: no second canvas, no copies, and GUI
+ * controls can show three's render targets directly (TextureView).
+ *
+ *     const renderer = new THREE.WebGPURenderer({ antialias: true });
+ *     await renderer.init();
+ *     const gui = await ThreeOverlay.create(renderer, { skin: r => new FlatSkin(r, 'dark') });
+ *     const panel = new TweakPanel(gui.canvas, { title: 'Scene' });
+ *     renderer.setAnimationLoop(() => {
+ *       renderer.render(scene, camera);
+ *       gui.render();                  // after three, every frame
+ *     });
+ *
+ * Input that the GUI does not use (the pointer over the scene, keys while no
+ * control has the keyboard) still reaches three's controls, such as
+ * OrbitControls, on the same element. This module does not import three.js.
+ */
+export class ThreeOverlay {
+	/**
+	 * @param {any} threeRenderer a THREE.WebGPURenderer (initialised, or it is initialised here)
+	 * @param {{ skin?: (renderer: WebGPURenderer) => import('../skin/Skin.js').Skin | Promise<import('../skin/Skin.js').Skin>,
+	 *           passThrough?: boolean, scale?: number }} [options]
+	 */
+	static async create(threeRenderer, { skin = r => new FlatSkin(r, 'dark'), passThrough = true, scale = 1 } = {}) {
+		if (!threeRenderer.backend?.device && threeRenderer.init) await threeRenderer.init();
+		const backend = threeRenderer.backend, device = backend?.device;
+		if (!device) throw new Error('ThreeOverlay needs a three.js WebGPURenderer running on WebGPU (not its WebGL fallback).');
+		const format = backend.utils?.getPreferredCanvasFormat?.() ?? navigator.gpu.getPreferredCanvasFormat();
+		const renderer = new WebGPURenderer(device, { format });
+		const canvas = new Canvas(await skin(renderer));
+		canvas.scale = scale;
+		const host = new DomHost(threeRenderer.domElement, canvas, { autoStart: false, autoResize: false, passThrough, alwaysRedraw: true });
+		return new ThreeOverlay(threeRenderer, renderer, canvas, host);
+	}
+
+	constructor(threeRenderer, renderer, canvas, host) {
+		this.three = threeRenderer;
+		/** The GWEN renderer, sharing three's device. */
+		this.renderer = renderer;
+		/** The GWEN canvas: parent your controls to it. */
+		this.canvas = canvas;
+		this.host = host;
+		this._size = '';
+		this.#fit();
+	}
+
+	/** Follows three's drawing size and pixel ratio. */
+	#fit() {
+		const three = this.three, size = { x: 0, y: 0, set(x, y) { this.x = x; this.y = y; return this; } };
+		three.getSize(size);
+		const ratio = three.getPixelRatio?.() ?? 1, key = `${size.x}x${size.y}@${ratio}`;
+		if (key === this._size) return;
+		this._size = key;
+		this.host.setViewport(size.x, size.y, ratio);
+	}
+
+	/**
+	 * Draws the GUI over what three rendered this frame. Call it right after
+	 * `threeRenderer.render()`, in the same animation frame.
+	 */
+	render() {
+		this.#fit();
+		const canvas = this.canvas, context = this.three.backend.context;
+		canvas.doThink();
+		if (this.renderer.deviceLost) return;
+		const texture = context.getCurrentTexture();
+		this.renderer.output = { view: texture.createView(), width: texture.width, height: texture.height, format: texture.format, clearColor: null };
+		try {
+			canvas.renderCanvas();
+		} finally {
+			this.renderer.output = null;
+		}
+	}
+
+	/** Removes the GUI's listeners and GPU resources (three's are left alone). */
+	dispose() {
+		this.host.dispose();
+		this.canvas.dispose();
+		this.renderer.destroy();
+	}
+}

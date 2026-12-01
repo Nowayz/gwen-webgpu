@@ -1,0 +1,86 @@
+import { Color } from '../core/types.js';
+import { Skin } from './Skin.js';
+/**
+ * The texture-free skin (Gwen::Skin::Simple): every control is built from flat
+ * rectangles, so it needs no assets and batches into a single draw call.
+ */
+export declare class SimpleSkin extends Skin {
+    #private;
+    palette: {
+        border: Color;
+        bg: Color;
+        bgDark: Color;
+        control: Color;
+        controlBright: Color;
+        controlDark: Color;
+        controlDarker: Color;
+        outlineNormal: Color;
+        outlineLight: Color;
+        outlineLighter: Color;
+        highlightBG: Color;
+        highlightBorder: Color;
+        toolTipBackground: Color;
+        toolTipBorder: Color;
+        modal: Color;
+        symbol: Color;
+        hoverFill: Color;
+        hoverOutline: Color;
+        hoverEdge: Color;
+        inset: Color;
+        insetEdge: Color;
+        radioDot: Color;
+        windowActive: Color;
+        windowInactive: Color;
+        windowInner: Color;
+        gloss: Color;
+        glossFaint: Color;
+        glossEdge: Color;
+        progress: Color;
+        menuStrip: Color;
+        menuStripShade: Color;
+        tabTitle: Color;
+        shadow: Color;
+        selection: Color;
+        selectionEdge: Color;
+        focusRing: Color;
+        pressedCheck: Color;
+    };
+    constructor(renderer: any);
+    drawButton(c: any, depressed: any, hovered: any, _disabled: any): void;
+    drawWindowCloseButton(c: any, depressed: any, hovered: any, disabled: any): void;
+    drawWindowMaximizeButton(c: any, depressed: any, hovered: any, disabled: any, maximized: any): void;
+    drawWindowMinimizeButton(c: any, depressed: any, hovered: any, disabled: any): void;
+    drawMenuItem(c: any, submenuOpen: any, checked: any): void;
+    drawMenuStrip(c: any): void;
+    drawMenu(c: any, paddingDisabled: any): void;
+    drawMenuRightArrow(c: any): void;
+    drawShadow(c: any): void;
+    drawRadioButton(c: any, selected: any, _depressed: any): void;
+    drawCheckBox(c: any, selected: any, depressed: any): void;
+    drawGroupBox(c: any, textStart: any, textHeight: any, textWidth: any): void;
+    drawTextBox(c: any): void;
+    drawTabButton(c: any, active: any, _dir: any): void;
+    drawTabControl(c: any): void;
+    drawTabTitleBar(c: any): void;
+    drawGenericPanel(c: any): void;
+    drawWindow(c: any, topHeight: any, inFocus: any): void;
+    drawScrollBar(c: any, _horizontal: any, depressed: any): void;
+    drawScrollBarBar(c: any, depressed: any, hovered: any, _horizontal: any): void;
+    drawProgressBar(c: any, horizontal: any, progress: any): void;
+    drawListBox(c: any): void;
+    drawListBoxLine(c: any, selected: any, _even: any): void;
+    drawSlider(c: any, horizontal: any, numNotches: any, barSize: any): void;
+    drawSlideButton(c: any, depressed: any, _horizontal: any): void;
+    drawComboBox(c: any, _down: any, _menuOpen: any): void;
+    drawToolTip(c: any): void;
+    drawScrollButton(c: any, direction: any, depressed: any, _hovered: any, _disabled: any): void;
+    drawComboDownArrow(c: any, _hovered: any, _down: any, _open: any, _disabled: any): void;
+    drawNumericUpDownButton(c: any, _depressed: any, up: any): void;
+    drawTreeButton(c: any, open: any): void;
+    drawTreeControl(c: any): void;
+    drawTreeNode(c: any, open: any, selected: any, labelHeight: any, labelWidth: any, halfWay: any, lastBranch: any, isRoot: any): void;
+    drawStatusBar(c: any): void;
+    drawMenuDivider(c: any): void;
+    drawCategoryHolder(c: any): void;
+    drawCategoryInner(c: any, collapsed: any): void;
+}
