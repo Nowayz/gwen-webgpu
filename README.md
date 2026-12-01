@@ -11,13 +11,13 @@ dependencies.
 
 | Dark tweak panel | Light data grid |
 | --- | --- |
-| ![Lighting controls and a live frame-time plot](test/screenshots/dark-tweak-panel.png) | ![Virtualized data grid filtered to shader assets](test/screenshots/light-data-grid.png) |
+| ![Lighting controls and a live frame-time plot](docs/screenshots/dark-tweak-panel.png) | ![Virtualized data grid filtered to shader assets](docs/screenshots/light-data-grid.png) |
 | **Dark input controls** | **Light curve and gradient editors** |
-| ![Toggle switches, spin boxes, knobs, and a search field](test/screenshots/dark-inputs.png) | ![Editable curve points and color gradient stops](test/screenshots/light-curves-gradients.png) |
+| ![Toggle switches, spin boxes, knobs, and a search field](docs/screenshots/dark-inputs.png) | ![Editable curve points and color gradient stops](docs/screenshots/light-curves-gradients.png) |
 
 **Textured tree view** with the original GWEN skin
 
-![Virtualized tree with expandable groups in the textured GWEN skin](test/screenshots/textured-tree-view.png)
+![Virtualized tree with expandable groups in the textured GWEN skin](docs/screenshots/textured-tree-view.png)
 
 ## Quick start
 
@@ -110,8 +110,10 @@ else. Quads snap to device pixels edge by edge.
   redraw already ran only when something changed; an idle standalone GUI does
   no work at all.
 - **Text.** Glyphs are rasterised at native resolution at three subpixel
-  offsets and placed with the font's kerning; scripts that need shaping are
-  drawn as whole runs.
+  offsets and placed with the font's kerning. Scripts that need shaping are
+  drawn as whole runs. The grid, tree and graphics-tool demos use native
+  browser text on screen, with atlas text for popups and offscreen rendering.
+  Add `?text=gpu` to the controls demo URL to compare.
 - **Opacity.** `control.opacity`, `fadeIn()` and `fadeOut()` apply to whole subtrees.
 - **Sprites** of textured skins are sampled half a texel inside their slice,
   so fractional scales never bleed in neighbouring sprites.

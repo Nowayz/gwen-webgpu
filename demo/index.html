@@ -8,6 +8,8 @@
 	html, body { margin: 0; height: 100%; background: #2b2f36; font: 13px system-ui, sans-serif; color: #dde; overflow: hidden; }
 	#bar { height: 34px; display: flex; gap: 14px; align-items: center; padding: 0 12px; background: #1d2026; }
 	#gui { display: block; width: 100vw; height: calc(100vh - 34px); }
+	.native-text { position: absolute; inset: 34px 0 0; overflow: hidden; pointer-events: none; }
+	.native-text span { position: absolute; white-space: pre; overflow: hidden; }
 	#error { padding: 24px; white-space: pre-wrap; }
 	select, label { font: inherit; color: inherit; }
 	select { background: #2b2f36; border: 1px solid #555; padding: 2px 4px; }
@@ -26,6 +28,7 @@
 <script type="module">
 import * as G from '../src/index.js';
 import { UnitTest } from './unittest.js';
+import { installNativeText } from './native-text.js';
 
 const element = document.getElementById('gui');
 try {
@@ -60,6 +63,7 @@ try {
 	const setSkin = globalThis.setSkin = name => {
 		if (skins[name]) applySkin(skins[name]); else app.useFlatSkin(name);
 	};
+	if (new URL(location.href).searchParams.get('text') !== 'gpu') installNativeText(element, canvas, app, renderer);
 	select.onchange = e => setSkin(e.target.value);
 	document.getElementById('scale').onchange = e => { canvas.scale = Number(e.target.value); host.resize(); };
 	Object.assign(globalThis, { G, canvas, host, app, renderer }); // handy in the console
