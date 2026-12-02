@@ -288,12 +288,12 @@ white, meant for text on that skin's dark panels.)
 
 ## Development
 
-- `npm test` – 126 headless tests (layout, input, text, every control family, the new features) against the null renderer.
+- `npm test` – 127 headless tests (layout, input, text, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
 - `npm run test:browser` – drives both demos in headless Chrome through real WebGPU with real mouse and
-  keyboard events (about 150 checks: interaction, replay correctness also while scrolling, the large-data controls, device loss,
+  keyboard events (about 152 checks: interaction, replay correctness also while scrolling, the large-data controls, device loss,
   fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome that nothing is cut off (see "When there is not enough room").
 - `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames
@@ -307,7 +307,7 @@ white, meant for text on that skin's dark panels.)
 
 - No IME composition and no screen-reader support.
 - `CodeEditor` has one caret, no word wrap and no folding; colouring is by line-based tokenizers, not a parser.
-- Caret positions inside text in complex scripts are approximate.
+- Carets in right-to-left and joining scripts are worked out from the widths of pieces of the text, run by run (`src/render/Bidi.js`), and agree with the browser's layout to a pixel. What is left: where the direction changes, the caret stands after the character before it, and a selection across such a change is drawn as one rectangle between its ends; brackets are not paired when the direction is resolved; inside an Arabic ligature the caret goes by the widths of its letters.
 - File dialogs are the browser's; "paths" are file names, with the `File` or handle in `info.data`.
 - `WindowCanvas` is a floating `<canvas>` element, not an OS window.
 - Arcs and polylines are drawn as overlapping round-capped segments, so a translucent one shows faint beads at its joints.

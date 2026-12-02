@@ -1,6 +1,7 @@
 import { Colors, Point } from '../core/types.js';
 import { State } from '../core/State.js';
 import { Renderer, Texture } from './Renderer.js';
+import { caretOffsets } from './Bidi.js';
 
 /**
  * WebGPU renderer.
@@ -1447,10 +1448,21 @@ export class WebGPURenderer extends Renderer {
 		if (!text) return out;
 		const shape = this.#shape(fd, text);
 		if (shape.run) {
-			// Shaped text has no per-character advances; measure prefixes instead.
-			const ctx = this.#context2d();
-			ctx.font = fd.css;
-			for (let i = 1; i <= text.length; i++) out[i] = ctx.measureText(text.slice(0, i)).width / f;
+			// Shaped text has no per-character advances. Its carets are worked out from the widths of
+			// its pieces, run by run in visual order (see Bidi.js), once per string.
+			if (!shape.carets) {
+				const ctx = this.#context2d();
+				ctx.font = fd.css;
+				ctx.direction = 'ltr';
+				const carets = caretOffsets(text, piece => ctx.measureText(piece).width);
+				// The runs side by side are as wide as the string drawn in one piece, give or take rounding: make it exact.
+				let widest = 0;
+				for (const x of carets) if (x > widest) widest = x;
+				const fit = widest > 0 ? shape.advance / widest : 1;
+				for (let i = 0; i < carets.length; i++) carets[i] *= fit;
+				shape.carets = carets;
+			}
+			for (let i = 0; i <= text.length; i++) out[i] = shape.carets[i] / f;
 			return out;
 		}
 		const { glyphs, pens, index, count } = shape;

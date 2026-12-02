@@ -488,6 +488,29 @@ async def main():
             check("the tree grid opens and closes tens of thousands of rows in frames", took[0] > 40000 and took[1] < 400, str(took))
             await ev("setSkin('textured')")
 
+            # --- carets in text that runs right to left or whose letters join, against where the browser's own
+            # layout of the same string puts them (the library works them out from the widths of pieces; the
+            # DOM is only the judge here). Where two runs meet there are two right answers: those are left out.
+            carets = await ev("""(async () => { const { bidiLevels } = await import('/src/render/Bidi.js');
+                const font = canvas.skin.defaultFont, f = renderer.scale * renderer.pixelRatio, out = {};
+                const probe = document.createElement('span'); probe.style.cssText = 'position:absolute;left:0;top:0;white-space:pre;visibility:hidden;direction:ltr;font:' + (font.size * f) + 'px ' + font.facename;
+                document.body.append(probe); const node = document.createTextNode(''); probe.append(node); const range = document.createRange();
+                const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+                for (const text of SAMPLES) { node.data = text; const origin = probe.getBoundingClientRect(), ours = renderer.textOffsets(font, text), levels = bidiLevels(text);
+                    let worst = 0;
+                    for (const { index: i } of seg.segment(text)) { if (i && levels[i] !== levels[i - 1]) continue; range.setStart(node, i); range.collapse(true);
+                        const r = range.getClientRects()[0] ?? range.getBoundingClientRect(); worst = Math.max(worst, Math.abs((r.left - origin.left) / f - ours[i])); }
+                    out[text] = +worst.toFixed(2); }
+                probe.remove(); return out; })()""".replace("SAMPLES", repr(["שלום עולם", "abc שלום def", "שלום 123 עולם", "مرحبا بالعالم", "السلام عليكم 2026", "नमस्ते दुनिया", "สวัสดีชาวโลก", "Hello مرحبا שלום!", "לָשׁוֹן"])))
+            check("carets in Hebrew, Arabic, Devanagari, Thai and mixed text are where the browser puts them, within a pixel", all(v <= 1 for v in carets.values()), str(carets))
+            rtl = await ev("""(() => { const tb = new G.TextBox(canvas); tb.setBounds(300, 300, 200, 22); tb.text = 'שלום abc'; canvas.doThink(); tb.focus(); tb.cursorPos = 0;
+                const key = k => { canvas.inputKey(k, true); canvas.inputKey(k, false); return tb.cursorPos; };
+                const left = [key(G.Key.Left), key(G.Key.Left)], right = key(G.Key.Right);
+                const o = renderer.textOffsets(tb._text.font, tb.text), p = tb._text.localPosToCanvas(o[3] + 0.5, 5);
+                canvas.inputMouseMoved(p.x, p.y, 0, 0); canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+                const clicked = tb.cursorPos; tb.dispose(); return [left, right, clicked, o[0] > o[1] && o[1] > o[2]]; })()""")
+            check("in right-to-left text the Left key moves the caret left, which is on in the text, and a click finds its letter", rtl == [[1, 2], 1, 3, True], str(rtl))
+
             # --- the GWEN sheet without its colour
             await ev("setSkin('gray'); app.select('Tree View')"); await pg.mouse.move(1000, 700); await pg.wait_for_timeout(400)
             coloured = await ev("""(() => { const seen = new Set(), found = [];

@@ -8,11 +8,24 @@ const ELLIPSIS = '…';
  * @param {import('../render/Renderer.js').Renderer} r
  * @returns {[string, number]} the text to draw and its width
  */
+/** Whether caret positions rise with the index, as they do in text that runs left to right only. */
+export function rising(offsets) {
+	for (let i = 1; i < offsets.length; i++) if (offsets[i] < offsets[i - 1]) return false;
+	return true;
+}
+
 export function fitText(r, font, text, width) {
 	const full = r.measureText(font, text).x;
 	if (full <= width) return [text, full];
 	const offsets = r.textOffsets(font, text), dots = r.measureText(font, ELLIPSIS).x;
 	let n = text.length;
+	if (!rising(offsets)) {
+		// Right-to-left text in it: caret positions are not widths. The longest beginning that fits, by measuring.
+		let lo = 0, hi = n - 1;
+		while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (r.measureText(font, text.slice(0, mid)).x + dots <= width) lo = mid; else hi = mid - 1; }
+		if (lo > 0 && /[\ud800-\udbff]/.test(text[lo - 1])) lo--;
+		return [text.slice(0, lo).trimEnd() + ELLIPSIS, r.measureText(font, text.slice(0, lo)).x + dots];
+	}
 	while (n > 0 && offsets[n] + dots > width) n--;
 	// Do not split a surrogate pair.
 	if (n > 0 && /[\ud800-\udbff]/.test(text[n - 1])) n--;
@@ -137,10 +150,11 @@ export class Text extends Base {
 	/** Caret offsets and line height, measured once per string. */
 	#measure() {
 		const r = this.skin.renderer;
-		return (this._metrics ??= {
-			offsets: r.textOffsets(this._font, this._string),
-			lineHeight: r.measureText(this._font, ' ').y,
-		});
+		if (!this._metrics) {
+			const offsets = r.textOffsets(this._font, this._string);
+			this._metrics = { offsets, rising: rising(offsets), lineHeight: r.measureText(this._font, ' ').y };
+		}
+		return this._metrics;
 	}
 
 	layout(_skin) {
@@ -289,6 +303,12 @@ export class Text extends Base {
 			return chars + local;
 		}
 		const offsets = this.#measure().offsets;
+		if (!this.#measure().rising) {
+			// With right-to-left text in it: the caret nearest to x, wherever in the string it is.
+			let best = 0;
+			for (let i = 1; i < offsets.length; i++) if (Math.abs(offsets[i] - x) < Math.abs(offsets[best] - x)) best = i;
+			return best;
+		}
 		let lo = 0, hi = offsets.length - 1;
 		while (lo < hi) {
 			const mid = (lo + hi) >> 1;

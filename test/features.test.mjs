@@ -2812,3 +2812,32 @@ test('gray: a colour as a gray of the same brightness, darker for what was satur
 	grayscalePixels(again);
 	assert.deepEqual([...again.data], [42, 42, 42, 255]);
 });
+
+test('bidirectional text: levels, visual order and where carets stand', async () => {
+	const { bidiLevels, visualRuns, caretOffsets, caretStops } = await import('../src/render/Bidi.js');
+	const levels = s => [...bidiLevels(s)].join('');
+	assert.equal(levels('abc, 12.5%'), '0000000000');
+	assert.equal(levels('שלום'), '1111');
+	assert.equal(levels('abc שלום def'), '000011110000', 'the spaces around stay with the left-to-right text');
+	assert.equal(levels('שלום 123 עולם'), '1111122211111', 'a number inside runs left to right, the spaces with the Hebrew');
+	assert.equal(levels('مرحبا 12.5%'), '11111122220', 'after Arabic letters the number with its point is one; the per cent sign is not part of it');
+	assert.equal(levels('aאַb'), '0110', 'a mark goes with its letter');
+	assert.equal(levels('שלום, עולם!'), '11111111110', 'punctuation between takes the direction, at the end it does not');
+	assert.equal(levels('x א-ב 3-4'), '001111222', 'a number after right-to-left text carries on from it, one level up');
+	assert.deepEqual(visualRuns(bidiLevels('abc שלום def')), [[0, 4, 0], [4, 8, 1], [8, 12, 0]]);
+	assert.deepEqual(visualRuns(bidiLevels('שלום 123 עולם')), [[8, 13, 1], [5, 8, 2], [0, 5, 1]], 'the last word is leftmost, the number between');
+	// Carets, with every character ten wide and marks nothing.
+	const measure = s => [...s].filter(c => !/[\p{M}\u200d]/u.test(c)).length * 10;
+	assert.deepEqual([...caretOffsets('abc', measure)], [0, 10, 20, 30]);
+	assert.deepEqual([...caretOffsets('שלום', measure)], [40, 30, 20, 10, 0], 'right to left: the first caret is at the right end');
+	assert.deepEqual([...caretOffsets('abc שלום def', measure)], [0, 10, 20, 30, 40, 70, 60, 50, 40, 90, 100, 110, 120]);
+	assert.deepEqual([...caretOffsets('שלום 123 עולם', measure)], [130, 120, 110, 100, 90, 80, 60, 70, 80, 40, 30, 20, 10, 0]);
+	assert.deepEqual([...caretOffsets('aאַב', measure)], [0, 10, 30, 20, 10], 'no caret between a letter and its mark: that index has the place of the letter\'s start');
+	assert.deepEqual([...caretStops('éx👍🏽y')], [1, 0, 1, 1, 0, 0, 0, 1, 1]);
+	assert.deepEqual([...caretOffsets('', measure)], [0]);
+	// Joining letters are measured as they stand in the word: the piece gets a joiner after it.
+	const pieces = [];
+	caretOffsets('بباب', s => { pieces.push(s); return measure(s); });
+	assert.ok(pieces.includes('بـ') && pieces.includes('ببـ') && pieces.includes('ـ'), 'beh before beh and before alef: measured joined, with a tatweel that is taken off again');
+	assert.deepEqual([...caretOffsets('بباب', measure)], [40, 30, 20, 10, 0]);
+});

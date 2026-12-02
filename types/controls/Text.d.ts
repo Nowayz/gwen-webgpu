@@ -5,7 +5,9 @@ import { Base } from './Base.js';
  * @param {import('../render/Renderer.js').Renderer} r
  * @returns {[string, number]} the text to draw and its width
  */
-export declare function fitText(r: import('../render/Renderer.js').Renderer, font: any, text: any, width: any): [string, number];
+/** Whether caret positions rise with the index, as they do in text that runs left to right only. */
+export declare function rising(offsets: any): boolean;
+export declare function fitText(r: any, font: any, text: any, width: any): any[];
 /**
  * A run of text (Gwen::ControlsInternal::Text). Labels own exactly one.
  *
@@ -29,7 +31,11 @@ export declare class Text extends Base {
     _textChanged: boolean;
     /** @type {Text[]} */
     _lines: Text[];
-    _metrics: any;
+    _metrics: {
+        offsets: any;
+        rising: boolean;
+        lineHeight: any;
+    };
     constructor(parent: any, name: any);
     get font(): any;
     set font(font: any);
