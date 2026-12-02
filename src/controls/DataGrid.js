@@ -1016,12 +1016,13 @@ export class DataGrid extends Base {
 	}
 
 	postLayout(_skin) {
+		const changed = this._contentsChanged;
 		this._contentsChanged = false;
 		// The view width is only known once the scroll bars have settled.
 		const before = this._body.contentWidth;
-		this.#resolveColumns();
+		const moved = this.#resolveColumns();
 		if (this._body.contentWidth !== before) this._body.invalidate();
-		this._header.invalidate();
+		if (changed || moved || this._body.contentWidth !== before) this._header.invalidate();
 	}
 
 	/** Positions the columns: fixed widths first, then the rest shared between the auto columns. */
@@ -1033,6 +1034,7 @@ export class DataGrid extends Base {
 			for (const row of this._body.visibleRows) row.redraw();
 		}
 		this._body.contentWidth = total > view ? total : 0;
+		return moved;
 	}
 
 	/** @internal Draws the text of the cells of one row (see drawCells). */

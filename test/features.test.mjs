@@ -2719,6 +2719,52 @@ test('redraw and layout cost what changed, not what exists', () => {
 	panel.dispose();
 });
 
+test('dragging a window does not re-layout the canvas, dirty siblings, or churn hover', () => {
+	const win = new G.WindowControl(canvas);
+	win.setBounds(20, 30, 240, 200);
+	const other = new G.WindowControl(canvas);
+	other.setBounds(400, 30, 260, 220);
+	const grid = new G.DataGrid(other);
+	grid.dock = Pos.Fill;
+	grid.columns = [{ title: 'A', key: 'a', width: 100 }, { title: 'B', key: 'b', width: 100 }];
+	grid.rows = [{ a: '1', b: '2' }, { a: '3', b: '4' }];
+	const under = new G.Button(canvas).set({ text: 'under' });
+	under.setBounds(200, 80, 120, 40);
+	settle();
+
+	let hoverChanges = 0;
+	under.onHoverEnter.add(() => hoverChanges++);
+	const [tx, ty] = centre(win._titleBar);
+	canvas.inputMouseMoved(tx, ty, 0, 0);
+	canvas.inputMouseButton(0, true, 'mouse');
+	frame();
+
+	const winStamp = win._paintStamp;
+	const otherStamp = other._paintStamp;
+	for (let i = 1; i <= 5; i++) {
+		now += 0.016;
+		canvas.inputMouseMoved(tx + i * 40, ty + i * 12, 40, 12);
+		canvas.doThink();
+		assert.equal(canvas.layoutPasses, 0, 'moving an undocked window triggers no layout pass');
+		if (canvas.needsRedraw) canvas.renderCanvas();
+	}
+	assert.equal(win.x, 220);
+	assert.equal(win.y, 90);
+	assert.equal(win._paintStamp, winStamp, 'the dragged window is not repainted while moving');
+	assert.equal(other._paintStamp, otherStamp, 'a sibling window with a DataGrid is not dirtied');
+	assert.equal(hoverChanges, 0, 'controls passed over during a captured drag do not receive hover events');
+
+	// Even when a layout pass does run on the DataGrid, unchanged columns do not dirty its window.
+	const gridStamp = other._paintStamp;
+	grid.postLayout(canvas.skin);
+	assert.equal(other._paintStamp, gridStamp, 'DataGrid.postLayout does not dirty unchanged headers');
+
+	canvas.inputMouseButton(0, false, 'mouse');
+	win.dispose();
+	other.dispose();
+	under.dispose();
+});
+
 test('scrolling is by position: lists longer than any panel, and a log that follows its end', () => {
 	const list = new G.VirtualList(canvas);
 	list.setBounds(0, 0, 300, 200);

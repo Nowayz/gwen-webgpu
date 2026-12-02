@@ -350,7 +350,11 @@ export class Base extends Listener {
 		const ox = this._x, oy = this._y, ow = this._w, oh = this._h;
 		if (ox === x && oy === y && ow === w && oh === h) return false;
 		this._x = x; this._y = y; this._w = w; this._h = h;
-		this._touch();
+		// Pure translation of an undocked top-level control (e.g. dragging a WindowControl)
+		// cannot affect sibling or canvas layout — skip triggering a full layout pass.
+		if (ow !== w || oh !== h || this._dock !== Pos.None || this._actualParent !== this._canvas) {
+			this._touch();
+		}
 		this.onBoundsChanged(ox, oy, ow, oh);
 		return true;
 	}

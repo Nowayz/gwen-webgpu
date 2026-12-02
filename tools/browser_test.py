@@ -425,6 +425,22 @@ async def main():
             check("a scrolled frame replayed with a shift is identical to a fully drawn one (30 cases)", not wrong, ", ".join(wrong))
             check("and most of such a frame is replayed", shifted >= 20, str(shifted))
 
+            # --- moving a floating window replays its recorded quads at the new position (exact pixels, zero cache rebuild)
+            moved_win = await ev("""(async () => {
+                app.statusBar.hide();
+                const w = new G.WindowControl(canvas); w.title = 'Drag Replay'; w.setBounds(40, 50, 220, 140); w.cacheToTexture = true;
+                new G.Button(w).set({ text: 'OK', dock: G.Pos.Top, height: 28 });
+                await snap(canvas, renderer);
+                await snap(canvas, renderer, { redraw: false });
+                w.setPos(190, 140);
+                const a = await snap(canvas, renderer, { redraw: false }), stats = { ...renderer.stats };
+                renderer.replayEnabled = false; const b = await snap(canvas, renderer); renderer.replayEnabled = true;
+                w.dispose(); app.statusBar.show();
+                return [a === b, stats.passes, stats.replayed, stats.quads];
+            })()""")
+            check("a moved window replayed with a shift is identical to a fully drawn one", moved_win[0], str(moved_win))
+            check("and moving a cached window takes one pass with full replay", moved_win[1] == 1 and moved_win[2] == moved_win[3], str(moved_win))
+
             # --- the controls for large data, through real input
             await ev("setSkin('dark'); app.select('Code Editor')"); await pg.wait_for_timeout(300)
             ed = "find(app.current, c => c instanceof G.CodeEditor)"

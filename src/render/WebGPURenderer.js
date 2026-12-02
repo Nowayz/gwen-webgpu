@@ -819,7 +819,7 @@ export class WebGPURenderer extends Renderer {
 		rec.valid = true;
 		rec.children.length = 0;
 		rec.cut = 0;
-		this.#context(rec);
+		this.#context(rec, control);
 		this.#recStack.push(rec);
 		this.#boundsStack.push(this.#bx0, this.#by0, this.#bx1, this.#by1);
 		this.#bx0 = this.#by0 = Infinity;
@@ -851,9 +851,9 @@ export class WebGPURenderer extends Renderer {
 		this.#recStack.at(-1)?.children.push(rec);
 	}
 
-	#context(rec) {
+	#context(rec, control) {
 		const f = this.scale * this.pixelRatio;
-		rec.ox = this.offsetX; rec.oy = this.offsetY;
+		rec.ox = this.offsetX + control._x; rec.oy = this.offsetY + control._y;
 		rec.cx = this.clipX; rec.cy = this.clipY; rec.cw = this.clipW; rec.ch = this.clipH;
 		// The same rectangle as #emit clips to.
 		rec.dx0 = Math.round(this.clipX * f); rec.dy0 = Math.round(this.clipY * f);
@@ -903,7 +903,7 @@ export class WebGPURenderer extends Renderer {
 		if (control._paintStamp > rec.stamp || State.forced > rec.stamp || rec.gen !== this.#generation) return false;
 		const f = this.scale * this.pixelRatio;
 		if (rec.opacity !== this.opacity || rec.f !== f) return false;
-		const dx = this.offsetX - rec.ox, dy = this.offsetY - rec.oy;
+		const dx = (this.offsetX + control._x) - rec.ox, dy = (this.offsetY + control._y) - rec.oy;
 		let sx = 0, sy = 0, moved = false;
 		if (dx !== 0 || dy !== 0 || rec.cx !== this.clipX || rec.cy !== this.clipY || rec.cw !== this.clipW || rec.ch !== this.clipH) {
 			sx = dx * f; sy = dy * f;
@@ -929,7 +929,7 @@ export class WebGPURenderer extends Renderer {
 			const s = rec.segments;
 			for (let i = 0; i < s.length; i += 3) this.#append(s[i], s[i + 1], s[i + 2]);
 		}
-		if (moved) this.#shift(rec, dx, dy, sx, sy, true);
+		if (moved) this.#shift(rec, dx, dy, sx, sy, true, control);
 		this.#relocate(rec, start - rec.start);
 		// As if it had been drawn here: its bounds and cuts count for the records around it.
 		if (rec.bx0 < this.#bx0) this.#bx0 = rec.bx0;
@@ -954,9 +954,9 @@ export class WebGPURenderer extends Renderer {
 	 * renderer's present state; those inside it move rigidly with it (along an axis on which
 	 * a record was cut, the move is zero).
 	 */
-	#shift(rec, dx, dy, sx, sy, top) {
+	#shift(rec, dx, dy, sx, sy, top, control = null) {
 		if (top) {
-			this.#context(rec);
+			this.#context(rec, control);
 		} else {
 			rec.ox += dx; rec.oy += dy; rec.cx += dx; rec.cy += dy;
 			rec.dx0 += sx; rec.dx1 += sx; rec.dy0 += sy; rec.dy1 += sy;

@@ -84,6 +84,14 @@ export const Input = {
 	},
 
 	_updateHovered(canvas) {
+		// A control that captured the mouse stays hovered wherever the cursor goes,
+		// without hit-testing the tree or churning leave/enter/redraw events mid-drag.
+		const captured = State.mouseFocus;
+		if (captured && captured.canvas === canvas) {
+			if (State.hoveredControl !== captured) State.hoveredControl = captured;
+			ToolTip.track(canvas, null, this.mousePosition.x, this.mousePosition.y);
+			return;
+		}
 		const hovered = canvas.getControlAt(this.mousePosition.x, this.mousePosition.y);
 		if (hovered !== State.hoveredControl) {
 			const old = State.hoveredControl;
@@ -92,16 +100,7 @@ export const Input = {
 			State.hoveredControl = hovered;
 			hovered?.onMouseEnter();
 		}
-		// No tooltips in the middle of a drag.
-		ToolTip.track(canvas, State.mouseFocus ? null : hovered, this.mousePosition.x, this.mousePosition.y);
-		// A control that captured the mouse stays "hovered" wherever the cursor goes.
-		const captured = State.mouseFocus;
-		if (captured && captured.canvas === canvas && State.hoveredControl !== captured) {
-			const old = State.hoveredControl;
-			State.hoveredControl = null;
-			old?.redraw();
-			State.hoveredControl = captured;
-		}
+		ToolTip.track(canvas, hovered, this.mousePosition.x, this.mousePosition.y);
 	},
 
 	/**

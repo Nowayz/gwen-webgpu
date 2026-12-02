@@ -267,7 +267,7 @@ white, meant for text on that skin's dark panels.)
 
 ## Development
 
-- `npm test` – 125 headless tests (layout, input, text, every control family, the new features) against the null renderer.
+- `npm test` – 126 headless tests (layout, input, text, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
