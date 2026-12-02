@@ -1,4 +1,4 @@
-import { Color, Colors, Margin, Pos } from '../core/types.js';
+import { Color, Colors, Margin, Pos, grayLevel } from '../core/types.js';
 import { Skin } from './Skin.js';
 
 /** Width of the GWEN sheet layout in layout units; sheets of other widths are scaled to it. */
@@ -69,10 +69,47 @@ class Bordered {
 	}
 }
 
+/** How much darker than its brightness a fully saturated colour of the sheet comes out in a gray skin. */
+const GRAY_EMPHASIS = 0.45;
+
+/**
+ * Takes the colour out of pixels, in place (see grayLevel): what a skin sheet goes through for
+ * `TexturedSkin.load(…, { grayscale: true })`.
+ * @param {{ data: Uint8ClampedArray|Uint8Array }} pixels RGBA bytes, as in ImageData
+ * @param {number} [emphasis] how much darker saturated colours come out; 0 keeps every pixel as bright as it was
+ */
+export function grayscalePixels(pixels, emphasis = GRAY_EMPHASIS) {
+	const d = pixels.data;
+	for (let i = 0; i < d.length; i += 4) {
+		const r = d[i], g = d[i + 1], b = d[i + 2];
+		if (r !== g || g !== b) d[i] = d[i + 1] = d[i + 2] = grayLevel(r, g, b, emphasis);
+	}
+}
+
+/** Where the fill of the progress bar is on the sheet, in layout units: x, y, width, height. */
+const PROGRESS_FILL = [416, 0, 32, 32];
+
+/**
+ * A whole GWEN sheet in gray. As grayscalePixels(), except for the fill of the progress bar:
+ * it is the one coloured part of the sheet that has dark text written on it (a percentage)
+ * where the others have white, so it is darkened less than half as much and stays light
+ * enough to read that text on.
+ */
+function graySheet(pixels, emphasis) {
+	const { data, width } = pixels, k = width / LAYOUT_SIZE, [x0, y0, w, h] = PROGRESS_FILL.map(v => Math.round(v * k));
+	for (let y = y0; y < y0 + h; y++) {
+		for (let i = (y * width + x0) * 4, end = i + w * 4; i < end; i += 4) data[i] = data[i + 1] = data[i + 2] = grayLevel(data[i], data[i + 1], data[i + 2], emphasis * 0.45);
+	}
+	// The rest; what is gray by now is left as it is.
+	grayscalePixels(pixels, emphasis);
+}
+
 const M = (l, t, r, b) => new Margin(l, t, r, b);
 const FADED = new Color(255, 255, 255, 50);
 const FADED_MINI = new Color(255, 255, 255, 100);
 const NOTCH = new Color(0, 0, 0, 100);
+/** The fill of a value bar: a progress bar's, light enough for the value written over it. */
+const VALUE_FILL = new Color(255, 255, 255, 150);
 
 /**
  * Skin driven by a GWEN skin sheet such as DefaultSkin.png
@@ -87,25 +124,42 @@ export class TexturedSkin extends Skin {
 	 * that stays sharp on high-density displays. Pass `{ 1: url, 2: url2x }`
 	 * to choose by the renderer's current density (scale × pixel ratio).
 	 *
+	 * With `grayscale`, the sheet is drawn without its colour: the same shading and gradients in
+	 * grays, and the colours the skin adds for the newer controls in gray as well. The sheet
+	 * marks selections, headers and highlights with colour, so those come out darker than their
+	 * brightness alone would make them (`emphasis`, 0.45 unless given; 0 keeps every pixel
+	 * exactly as bright as it was, and white text on a selection hard to read). What a control
+	 * shows of your data keeps its colours: plot lines, colour swatches, the red of an error.
+	 *
 	 * @param {import('../render/Renderer.js').Renderer} renderer
 	 * @param {string|ImageBitmap|HTMLImageElement|Blob|Record<number, string|ImageBitmap|Blob>} source
+	 * @param {{ grayscale?: boolean, emphasis?: number }} [options]
 	 */
-	static async load(renderer, source) {
+	static async load(renderer, source, options = {}) {
 		if (source && typeof source === 'object' && !(source instanceof Blob) && !('width' in source)) {
 			const density = (renderer.scale ?? 1) * (renderer.pixelRatio ?? 1);
 			const scales = Object.keys(source).map(Number).filter(n => n > 0).sort((a, b) => a - b);
 			const pick = scales.find(s => s >= density - 0.01) ?? scales.at(-1);
 			source = source[pick];
 		}
-		const texture = renderer.loadTexture(source, { readable: true });
+		const emphasis = options.emphasis ?? GRAY_EMPHASIS;
+		const texture = renderer.loadTexture(source, { readable: true, filter: options.grayscale ? pixels => graySheet(pixels, emphasis) : null });
 		await texture.ready;
 		if (texture.failed) throw new Error(`Could not load skin texture: ${texture.error?.message ?? source}`);
-		return new TexturedSkin(renderer, texture);
+		return new TexturedSkin(renderer, texture, options);
 	}
 
-	constructor(renderer, texture) {
+	/**
+	 * @param renderer
+	 * @param texture the sheet, loaded readable (and through grayscalePixels for a gray skin: see load())
+	 * @param {{ grayscale?: boolean, emphasis?: number }} [options]
+	 */
+	constructor(renderer, texture, options = {}) {
 		super(renderer);
 		this.texture = texture;
+		/** The skin is drawn without colour (see load()). */
+		this.grayscale = !!options.grayscale;
+		this._emphasis = options.emphasis ?? GRAY_EMPHASIS;
 		/** Sheet pixels per layout unit (2 for a 1024-wide sheet). */
 		this.sheetScale = texture.width / LAYOUT_SIZE;
 		this.setDefaultFont('Microsoft Sans Serif', 11);
@@ -146,6 +200,15 @@ export class TexturedSkin extends Skin {
 		k.border = new Color(140, 140, 140);
 		k.track = new Color(205, 205, 205);
 		k.textDim = new Color(110, 110, 110);
+		if (this.grayscale) {
+			// The palette was read from a sheet that is gray by now; these are the colours that were not on it.
+			const e = this._emphasis;
+			k.accent = k.accent.toGray(e);
+			k.accentText = k.accentText.toGray(e);
+			k.shadow = k.shadow.toGray(e);
+			k.selectionText = k.selectionText.toGray(e);
+			k.toast.background = k.toast.background.toGray(e);
+		}
 	}
 
 	#sliceTextures() {
@@ -286,6 +349,49 @@ export class TexturedSkin extends Skin {
 	drawScrollBarBar(c, depressed, hovered, horizontal) {
 		const t = horizontal ? this.textures.scroller.barH : this.textures.scroller.barV;
 		this.#draw(c.disabled ? t.disabled : depressed ? t.down : hovered ? t.hover : t.normal, c);
+	}
+
+	// The sheet predates the next three controls. They are drawn from the sprites it has for their
+	// nearest relatives, so that they carry the shading of everything around them (the bevel of a
+	// button, the inset shadow of a text box) instead of being flat shapes among shaded ones.
+
+	/** A column header: a button without its ends, so that the cells of a header join into one bar. */
+	drawColumnHeader(c, hovered, depressed, sort) {
+		const r = this.renderer, t = this.textures.input.button, w = c.width, h = c.height;
+		const sprite = depressed ? t.pressed : hovered ? t.hovered : t.normal, m = sprite.margin;
+		r.pushClip();
+		r.clipTo(0, 0, w, h);
+		// The middle column of the nine slices: gradient, highlight under the top edge, line at the bottom.
+		sprite.draw(r, -m.left, 0, w + m.left + m.right, h, Colors.White, 0b010010010);
+		r.popClip();
+		r.setDrawColor(this.colors.border.withAlpha(110));
+		r.drawFilledRect(w - 1, 3, 1, h - 6);
+		if (sort) this.drawChevron(w - 12, h / 2, 7, sort > 0 ? 'up' : 'down', this.colors.textDim);
+	}
+
+	/** A value bar: a text box, inset as they are, filled up to the value as a progress bar is. */
+	drawValueBar(c, fraction, _hovered, focused, disabled) {
+		const r = this.renderer, t = this.textures, w = c.width, h = c.height;
+		(disabled ? t.textBox.disabled : focused ? t.textBox.focus : t.textBox.normal).draw(r, 0, 0, w, h);
+		const fill = Math.round(Math.max(0, Math.min(1, fraction)) * (w - 2));
+		if (fill <= 0) return;
+		r.pushClip();
+		r.clipTo(1, 1, fill, h - 2);
+		t.progressBar.front.draw(r, 1, 1, w - 2, h - 2, disabled ? FADED_MINI : VALUE_FILL);
+		r.popClip();
+	}
+
+	/** A switch: the well of a progress bar, filled when it is on, with the handle of a slider in it. */
+	drawToggleSwitch(c, t, hovered, disabled) {
+		const r = this.renderer, tex = this.textures;
+		const handle = hovered && !disabled ? tex.input.slider.h.hover : tex.input.slider.h.normal;
+		const h = Math.min(c.height, handle.height + 2), w = Math.min(c.width, Math.round(h * 1.9)), y = Math.round((c.height - h) / 2);
+		r.pushOpacity(disabled ? 0.45 : 1);
+		tex.progressBar.back.draw(r, 0, y, w, h);
+		if (t > 0) tex.progressBar.front.draw(r, 0, y, w, h, new Color(255, 255, 255, Math.round(255 * t)));
+		// The handle at the size it was drawn at, so that it stays as sharp as the slider's.
+		handle.draw(r, Math.round(1 + (w - handle.width - 2) * t), y + Math.round((h - handle.height) / 2), handle.width, handle.height);
+		r.popOpacity();
 	}
 
 	drawProgressBar(c, horizontal, progress) {

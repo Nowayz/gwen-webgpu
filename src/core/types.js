@@ -120,6 +120,41 @@ export { Margin as Padding };
 const byte = v => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
 
 /** Straight-alpha 8-bit RGBA colour. Treat instances as immutable. */
+/** sRGB levels as linear light. */
+const TO_LINEAR = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+/** Linear light back to sRGB levels, in 65,536 steps: fine enough to give back every level it is given. */
+let toLevel = null;
+
+/**
+ * The gray level (0 to 255) that stands for an sRGB colour.
+ *
+ * It starts from the gray that is as bright as the colour. The channels are weighed in linear
+ * light, as the eye adds them up, not as they are stored: a saturated blue comes out darker and
+ * a yellow lighter than averaging the numbers would make them, and a shaded gradient keeps the
+ * steps it had.
+ *
+ * `emphasis` then darkens it by how saturated the colour was (0 leaves it as bright as it was).
+ * A design that marks things with colour (white text on a blue selection, a yellow highlight
+ * on a white list) loses the mark when the colour goes, because the blue and the yellow are no
+ * darker than what is around them; with emphasis, what was coloured stays apart, as a darker
+ * gray. Only what was coloured: below 8% saturation nothing is darkened at all, and the full
+ * amount is reached at 30%, so the faint tints of shading, bevels and inset shadows come out
+ * at exactly their own brightness.
+ */
+export function grayLevel(r, g, b, emphasis = 0) {
+	if (r === g && g === b) return r;
+	if (!toLevel) {
+		toLevel = new Uint8Array(65536);
+		for (let i = 0; i < 65536; i++) { const y = i / 65535; toLevel[i] = Math.round((y <= 0.0031308 ? y * 12.92 : 1.055 * y ** (1 / 2.4) - 0.055) * 255); }
+	}
+	const level = toLevel[Math.round((0.2126 * TO_LINEAR[r] + 0.7152 * TO_LINEAR[g] + 0.0722 * TO_LINEAR[b]) * 65535)];
+	if (!emphasis) return level;
+	const max = Math.max(r, g, b), saturation = (max - Math.min(r, g, b)) / max;
+	if (saturation <= 0.08) return level;
+	const t = Math.min(1, (saturation - 0.08) / 0.22), coloured = t * t * (3 - 2 * t);
+	return Math.round(level * (1 - emphasis * saturation * coloured));
+}
+
 export class Color {
 	constructor(r = 255, g = 255, b = 255, a = 255) {
 		this.r = byte(r); this.g = byte(g); this.b = byte(b); this.a = byte(a);
@@ -127,6 +162,8 @@ export class Color {
 		this.rgba = ((this.a << 24) | (this.b << 16) | (this.g << 8) | this.r) >>> 0;
 	}
 	withAlpha(a) { return new Color(this.r, this.g, this.b, a); }
+	/** The gray that stands for this colour (see grayLevel), with its alpha. */
+	toGray(emphasis = 0) { const v = grayLevel(this.r, this.g, this.b, emphasis); return new Color(v, v, v, this.a); }
 	with({ r = this.r, g = this.g, b = this.b, a = this.a }) { return new Color(r, g, b, a); }
 	equals(o) { return !!o && this.rgba === o.rgba; }
 	lerp(to, t) {

@@ -18,7 +18,7 @@ export { WebGPURenderer } from './render/WebGPURenderer.js';
 export { GpuTimer } from './render/GpuTimer.js';
 export { Skin } from './skin/Skin.js';
 export { SimpleSkin } from './skin/SimpleSkin.js';
-export { TexturedSkin } from './skin/TexturedSkin.js';
+export { TexturedSkin, grayscalePixels } from './skin/TexturedSkin.js';
 export { FlatSkin, FlatThemes } from './skin/FlatSkin.js';
 export { Input } from './input/Input.js';
 export { DragAndDrop, DragPackage } from './input/DragAndDrop.js';

@@ -488,8 +488,23 @@ async def main():
             check("the tree grid opens and closes tens of thousands of rows in frames", took[0] > 40000 and took[1] < 400, str(took))
             await ev("setSkin('textured')")
 
+            # --- the GWEN sheet without its colour
+            await ev("setSkin('gray'); app.select('Tree View')"); await pg.mouse.move(1000, 700); await pg.wait_for_timeout(400)
+            coloured = await ev("""(() => { const seen = new Set(), found = [];
+                const walk = (o, path) => { for (const [k, v] of Object.entries(o)) { if (v instanceof G.Color) { if (v.r !== v.g || v.g !== v.b) found.push(path + k); } else if (v && typeof v === 'object' && !seen.has(v)) { seen.add(v); walk(v, path + k + '.'); } } };
+                walk(canvas.skin.colors, ''); return found; })()""")
+            check("the gray skin's own colours are grays; what stands for data keeps its colour", coloured and all(c.split('.')[0] in ("toast", "console", "graph") for c in coloured), str(coloured))
+            await ev("app.statusBar.hide(); app.output.clear()"); await pg.wait_for_timeout(100)
+            gray = Image.open(io.BytesIO(base64.b64decode((await ev("snap()")).split(",", 1)[1]))).convert("RGB")
+            red, green, blue = gray.split()
+            check("a page drawn in it has no pixel with colour", ImageChops.difference(red, green).getbbox() is None and ImageChops.difference(green, blue).getbbox() is None)
+            most = "(() => { const d = canvas.skin.texture.pixels.data; let m = 0; for (let i = 0; i < d.length; i += 4) m = Math.max(m, Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])); return m; })()"
+            check("nor has its sheet", await ev(most) == 0, str(await ev(most)))
+            await ev("setSkin('textured'); app.statusBar.show()"); await pg.wait_for_timeout(200)
+            check("the skin in colour, loaded from the same file, keeps its colour", await ev(most) > 100, str(await ev(most)))
+
             # --- screenshots of the new controls in each skin family
-            for skin, page in [("dark", "Inputs"), ("light", "Data Grid"), ("dark", "Tweak Panel"), ("light", "Curves & Gradients"), ("textured", "Tree View"), ("dark", "Code Editor"), ("dark", "Timeline"), ("light", "Buffer View"), ("dark", "Tree Grid")]:
+            for skin, page in [("dark", "Inputs"), ("light", "Data Grid"), ("dark", "Tweak Panel"), ("gray", "Tweak Panel"), ("light", "Curves & Gradients"), ("textured", "Tree View"), ("dark", "Code Editor"), ("dark", "Timeline"), ("light", "Buffer View"), ("dark", "Tree Grid")]:
                 if page == "Code Editor": await ev("(() => { const e = find(app.pages['Code Editor'], c => c instanceof G.CodeEditor); e.text = e.text.length > 5000 ? app.pages['Code Editor'].shader : e.text; })()")
                 await ev(f"setSkin('{skin}'); app.select({page!r})"); await pg.mouse.move(1000, 700); await pg.wait_for_timeout(400)
                 await ev(quiet); await pg.wait_for_timeout(100)

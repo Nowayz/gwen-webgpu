@@ -25,12 +25,24 @@ declare class Bordered {
     draw(r: any, x: any, y: any, w: any, h: any, color?: Color, mask?: number): void;
 }
 /**
+ * Takes the colour out of pixels, in place (see grayLevel): what a skin sheet goes through for
+ * `TexturedSkin.load(…, { grayscale: true })`.
+ * @param {{ data: Uint8ClampedArray|Uint8Array }} pixels RGBA bytes, as in ImageData
+ * @param {number} [emphasis] how much darker saturated colours come out; 0 keeps every pixel as bright as it was
+ */
+export declare function grayscalePixels(pixels: {
+    data: Uint8ClampedArray | Uint8Array;
+}, emphasis?: number): void;
+/**
  * Skin driven by a GWEN skin sheet such as DefaultSkin.png
  * (Gwen::Skin::TexturedBase). Any sheet that follows the GWEN layout works.
  */
 export declare class TexturedSkin extends Skin {
     #private;
     texture: any;
+    /** The skin is drawn without colour (see load()). */
+    grayscale: boolean;
+    _emphasis: number;
     /** Sheet pixels per layout unit (2 for a 1024-wide sheet). */
     sheetScale: number;
     textures: {
@@ -215,11 +227,30 @@ export declare class TexturedSkin extends Skin {
      * that stays sharp on high-density displays. Pass `{ 1: url, 2: url2x }`
      * to choose by the renderer's current density (scale × pixel ratio).
      *
+     * With `grayscale`, the sheet is drawn without its colour: the same shading and gradients in
+     * grays, and the colours the skin adds for the newer controls in gray as well. The sheet
+     * marks selections, headers and highlights with colour, so those come out darker than their
+     * brightness alone would make them (`emphasis`, 0.45 unless given; 0 keeps every pixel
+     * exactly as bright as it was, and white text on a selection hard to read). What a control
+     * shows of your data keeps its colours: plot lines, colour swatches, the red of an error.
+     *
      * @param {import('../render/Renderer.js').Renderer} renderer
      * @param {string|ImageBitmap|HTMLImageElement|Blob|Record<number, string|ImageBitmap|Blob>} source
+     * @param {{ grayscale?: boolean, emphasis?: number }} [options]
      */
-    static load(renderer: import('../render/Renderer.js').Renderer, source: string | ImageBitmap | HTMLImageElement | Blob | Record<number, string | ImageBitmap | Blob>): Promise<TexturedSkin>;
-    constructor(renderer: any, texture: any);
+    static load(renderer: import('../render/Renderer.js').Renderer, source: string | ImageBitmap | HTMLImageElement | Blob | Record<number, string | ImageBitmap | Blob>, options?: {
+        grayscale?: boolean;
+        emphasis?: number;
+    }): Promise<TexturedSkin>;
+    /**
+     * @param renderer
+     * @param texture the sheet, loaded readable (and through grayscalePixels for a gray skin: see load())
+     * @param {{ grayscale?: boolean, emphasis?: number }} [options]
+     */
+    constructor(renderer: any, texture: any, options?: {
+        grayscale?: boolean;
+        emphasis?: number;
+    });
     dispose(): void;
     drawButton(c: any, depressed: any, hovered: any, disabled: any): void;
     drawMenuItem(c: any, submenuOpen: any, checked: any): void;
@@ -238,6 +269,12 @@ export declare class TexturedSkin extends Skin {
     drawWindow(c: any, _topHeight: any, inFocus: any): void;
     drawScrollBar(c: any, horizontal: any, _depressed: any): void;
     drawScrollBarBar(c: any, depressed: any, hovered: any, horizontal: any): void;
+    /** A column header: a button without its ends, so that the cells of a header join into one bar. */
+    drawColumnHeader(c: any, hovered: any, depressed: any, sort: any): void;
+    /** A value bar: a text box, inset as they are, filled up to the value as a progress bar is. */
+    drawValueBar(c: any, fraction: any, _hovered: any, focused: any, disabled: any): void;
+    /** A switch: the well of a progress bar, filled when it is on, with the handle of a slider in it. */
+    drawToggleSwitch(c: any, t: any, hovered: any, disabled: any): void;
     drawProgressBar(c: any, horizontal: any, progress: any): void;
     drawListBox(c: any): void;
     drawListBoxLine(c: any, selected: any, even: any): void;

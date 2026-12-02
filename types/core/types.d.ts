@@ -124,7 +124,23 @@ export declare class Margin {
     static all(v: any): Margin;
 }
 export { Margin as Padding };
-/** Straight-alpha 8-bit RGBA colour. Treat instances as immutable. */
+/**
+ * The gray level (0 to 255) that stands for an sRGB colour.
+ *
+ * It starts from the gray that is as bright as the colour. The channels are weighed in linear
+ * light, as the eye adds them up, not as they are stored: a saturated blue comes out darker and
+ * a yellow lighter than averaging the numbers would make them, and a shaded gradient keeps the
+ * steps it had.
+ *
+ * `emphasis` then darkens it by how saturated the colour was (0 leaves it as bright as it was).
+ * A design that marks things with colour (white text on a blue selection, a yellow highlight
+ * on a white list) loses the mark when the colour goes, because the blue and the yellow are no
+ * darker than what is around them; with emphasis, what was coloured stays apart, as a darker
+ * gray. Only what was coloured: below 8% saturation nothing is darkened at all, and the full
+ * amount is reached at 30%, so the faint tints of shading, bevels and inset shadows come out
+ * at exactly their own brightness.
+ */
+export declare function grayLevel(r: any, g: any, b: any, emphasis?: number): any;
 export declare class Color {
     r: number;
     g: number;
@@ -134,6 +150,8 @@ export declare class Color {
     rgba: number;
     constructor(r?: number, g?: number, b?: number, a?: number);
     withAlpha(a: any): Color;
+    /** The gray that stands for this colour (see grayLevel), with its alpha. */
+    toGray(emphasis?: number): Color;
     with({ r, g, b, a }: {
         a?: number;
         b?: number;

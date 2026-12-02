@@ -18,7 +18,7 @@
 <body>
 <div id="bar">
 	<strong>GWEN · WebGPU</strong>
-	<label>Skin <select id="skin"><option value="textured">Textured (DefaultSkin.png)</option><option value="textured2x">Textured, 2× sheet</option><option value="light">Flat light</option><option value="dark">Flat dark</option><option value="simple">Simple (no texture)</option></select></label>
+	<label>Skin <select id="skin"><option value="textured">Textured (DefaultSkin.png)</option><option value="textured2x">Textured, 2× sheet</option><option value="gray">Textured, grayscale</option><option value="light">Flat light</option><option value="dark">Flat dark</option><option value="simple">Simple (no texture)</option></select></label>
 	<label>Scale <select id="scale"><option>1</option><option>1.25</option><option>1.5</option><option>2</option></select></label>
 	<a href="three.html" style="color:#9cf">three.js overlay</a> <a href="gallery.html" style="color:#9cf">gallery</a>
 	<span id="info"></span>
@@ -38,6 +38,7 @@ try {
 	const skins = {
 		textured: await G.TexturedSkin.load(renderer, asset('DefaultSkin.png')),
 		textured2x: await G.TexturedSkin.load(renderer, asset('DefaultSkin@2x.png')),
+		gray: await G.TexturedSkin.load(renderer, asset('DefaultSkin.png'), { grayscale: true }),
 		simple: new G.SimpleSkin(renderer),
 	};
 	const canvas = new G.Canvas(skins.textured);
@@ -48,7 +49,7 @@ try {
 	// Every way of changing the skin (the menu above, the Themes page) ends here.
 	const applySkin = skin => {
 		canvas.setSkin(skin, true);
-		canvas.backgroundColor = skin.background ?? defaultBackground;
+		canvas.backgroundColor = skin.background ?? (skin.grayscale ? defaultBackground.toGray() : defaultBackground);
 		const name = Object.keys(skins).find(k => skins[k] === skin) ?? Object.keys(app.flatSkins ?? {}).find(k => app.flatSkins[k] === skin);
 		if (name) select.value = name;
 	};

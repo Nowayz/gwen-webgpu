@@ -1192,10 +1192,12 @@ export class WebGPURenderer extends Renderer {
 
 	/**
 	 * @param {string|ImageBitmap|HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageData|Blob} source
-	 * @param {{ readable?: boolean, atlas?: boolean }} [options] `readable` keeps the pixels for pixelColour()
+	 * @param {{ readable?: boolean, atlas?: boolean, filter?: ((pixels: ImageData) => void)|null }} [options] `readable` keeps
+	 *   the pixels for pixelColour(); `filter` changes them in place before the texture is made of them
 	 */
 	loadTexture(source, options = {}) {
-		const name = typeof source === 'string' ? source : '';
+		// A filtered texture is not the image of that name: it is not shared with it.
+		const name = typeof source === 'string' && !options.filter ? source : '';
 		if (name) {
 			const shared = this.#textures.get(name);
 			if (shared) { shared.refs++; return shared; }
@@ -1209,7 +1211,7 @@ export class WebGPURenderer extends Renderer {
 		return texture;
 	}
 
-	async #load(texture, source, { readable = false, atlas = true }) {
+	async #load(texture, source, { readable = false, atlas = true, filter = null }) {
 		let image = source;
 		if (typeof source === 'string') image = await fetchImage(source);
 		else if (source instanceof Blob || (typeof ImageData !== 'undefined' && source instanceof ImageData)) image = await createImageBitmap(source);
@@ -1217,10 +1219,16 @@ export class WebGPURenderer extends Renderer {
 		if (!w || !h) throw new Error('Image has no size.');
 		texture.width = w;
 		texture.height = h;
-		if (readable) {
+		if (readable || filter) {
 			const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true });
 			ctx.drawImage(image, 0, 0);
-			texture.pixels = ctx.getImageData(0, 0, w, h);
+			const pixels = ctx.getImageData(0, 0, w, h);
+			if (filter) {
+				// The texture is made of the pixels as the filter leaves them, and read back as such.
+				filter(pixels);
+				image = await createImageBitmap(pixels);
+			}
+			if (readable) texture.pixels = pixels;
 		}
 		if (texture.refs <= 0) return; // freed while loading
 		// The decoded image is kept so that the texture can be rebuilt (atlas reset, device loss).

@@ -123,11 +123,13 @@ export declare class WebGPURenderer extends Renderer {
     drawTextureView(texture: any, x: any, y: any, w: any, h: any, u1?: number, v1?: number, u2?: number, v2?: number, options?: {}): void;
     /**
      * @param {string|ImageBitmap|HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageData|Blob} source
-     * @param {{ readable?: boolean, atlas?: boolean }} [options] `readable` keeps the pixels for pixelColour()
+     * @param {{ readable?: boolean, atlas?: boolean, filter?: ((pixels: ImageData) => void)|null }} [options] `readable` keeps
+     *   the pixels for pixelColour(); `filter` changes them in place before the texture is made of them
      */
     loadTexture(source: string | ImageBitmap | HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageData | Blob, options?: {
         readable?: boolean;
         atlas?: boolean;
+        filter?: ((pixels: ImageData) => void) | null;
     }): any;
     freeTexture(texture: any): void;
     /** Forget every rasterised glyph, e.g. after a web font finished loading. */

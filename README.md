@@ -20,9 +20,8 @@ dependencies.
 | **Tree grid** of a frame profile | **Buffer view**: a vertex buffer as fields and as hex |
 | ![A tree of frames, passes and draws with sortable columns](docs/screenshots/dark-tree-grid.png) | ![The same bytes as a table of positions and normals, and as a hex dump](docs/screenshots/light-buffer-view.png) |
 
-**Textured tree view** with the original GWEN skin
-
-![Virtualized tree with expandable groups in the textured GWEN skin](docs/screenshots/textured-tree-view.png)
+| **Textured tree view** with the original GWEN skin | **The same sheet in grayscale** |
+| ![Virtualized tree with expandable groups in the textured GWEN skin](docs/screenshots/textured-tree-view.png) | ![A tweak panel in the GWEN skin drawn in grays: inset text boxes, value bars, a plot](docs/screenshots/gray-tweak-panel.png) |
 
 These are pages of the controls demo rendered through WebGPU with the renderer's own text
 (`?text=gpu`); on screen the demo draws most text with the browser, over the canvas.
@@ -85,7 +84,7 @@ library itself never imports three.js.
 | Input | `ToggleSwitch`, `SpinBox` (drag to scrub, type `2*pi`), `Knob`, `SearchBox`, `SplitButton`, `DatePicker`, `Calendar`, `ColorEditor` (with alpha) |
 | Feedback | `Toast`, `MessageBox`, `Dialogs.alert / confirm / prompt / choose` (promises) |
 | Graphics tools | `TweakPanel` (lil-gui style), `Plot`, `Histogram`, `CurveEditor`, `GradientEditor`, `TextureView`, `GpuTimer` |
-| Skins | `FlatSkin` (shape-drawn, `FlatThemes.light` / `.dark`, themes as JSON), `TexturedSkin` (GWEN sheets, also 2× sheets), `SimpleSkin` |
+| Skins | `FlatSkin` (shape-drawn, `FlatThemes.light` / `.dark`, themes as JSON), `TexturedSkin` (GWEN sheets, also 2× sheets, and any sheet in grayscale), `SimpleSkin` |
 | Integration | `DomHost` (with `passThrough` for overlays), `ThreeOverlay`, `WebGPURenderer` (shared devices, `output` targets, device-loss recovery) |
 | Development | `Inspector` (Ctrl+Shift+I), `build()` (declarative UI), `Layout.save / restore`, `ControlFactory`, `DesignerFormat`, TypeScript declarations in `types/` |
 
@@ -261,18 +260,37 @@ skin.applyTheme({ palette: { accent: '#ff7a1a' }, metrics: { radius: 6 } });   /
 localStorage.theme = JSON.stringify(skin.theme());
 ```
 
+The GWEN sheet can be drawn without its colour, with the shading and gradients it has:
+
+```js
+const skin = await TexturedSkin.load(renderer, 'assets/DefaultSkin.png', { grayscale: true });
+```
+
+The sheet marks selections, headers and highlights with colour, and a plain desaturation would
+leave white text on grays as light as the blue and yellow were. So what was saturated comes out
+darker in proportion (`emphasis`, 0.45 by default; 0 keeps every pixel exactly as bright as it
+was). Everything that is nearly gray on the sheet, which is its shading, its bevels and its
+inset shadows, is not touched by that and comes out at exactly its own brightness. The skin's
+own colours are all grays; what stands for your data keeps its colour: plot lines, colour
+swatches, the red of an error in the console.
+
+The sheet is from 2011 and has no sprites for column headers, value bars and switches. Both
+textured skins draw those from the sprites of their nearest relatives (a button, a text box
+filled like a progress bar, a progress bar with a slider's handle), so they are shaded like
+the controls around them.
+
 Captions and status lines use `label.makeColorDim()`, the skin's secondary text
 colour. (GWEN's `makeColorBright()` is still there; in the textured skin it is
 white, meant for text on that skin's dark panels.)
 
 ## Development
 
-- `npm test` – 125 headless tests (layout, input, text, every control family, the new features) against the null renderer.
+- `npm test` – 126 headless tests (layout, input, text, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
 - `npm run test:browser` – drives both demos in headless Chrome through real WebGPU with real mouse and
-  keyboard events (about 145 checks: interaction, replay correctness also while scrolling, the large-data controls, device loss,
+  keyboard events (about 150 checks: interaction, replay correctness also while scrolling, the large-data controls, device loss,
   fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome that nothing is cut off (see "When there is not enough room").
 - `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames

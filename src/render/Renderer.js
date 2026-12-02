@@ -167,7 +167,13 @@ export class Renderer {
 		return out;
 	}
 
-	/** @returns {Texture} immediately; see Texture.ready / Texture.onLoad */
+	/**
+	 * @param source a URL, an image, a Blob or ImageData
+	 * @param {{ readable?: boolean, atlas?: boolean, filter?: ((pixels: ImageData) => void)|null }} [_options]
+	 *   `readable` keeps the pixels for pixelColour(); `atlas: false` gives the texture a page of its own;
+	 *   `filter` changes the pixels in place before the texture is made of them (a skin sheet in gray)
+	 * @returns {Texture} immediately; see Texture.ready / Texture.onLoad
+	 */
 	loadTexture(source, _options) {
 		const texture = new Texture(typeof source === 'string' ? source : '');
 		texture.failed = true;
