@@ -2765,6 +2765,67 @@ test('dragging a window does not re-layout the canvas, dirty siblings, or churn 
 	under.dispose();
 });
 
+test('SpinBox and TweakPanel accept typed values beyond slider limits when clampInput is false', () => {
+	// Standalone SpinBox with soft bounds: typing bypasses [min, max], scrubbing stays inside.
+	const spin = new G.SpinBox(canvas);
+	spin.setBounds(10, 10, 100, 22);
+	spin.setRange(0, 10);
+	spin.clampInput = false;
+	spin.setValue(5);
+	settle();
+
+	spin.focus();
+	spin.selectAll();
+	type('25*2');
+	press(Key.Return);
+	assert.equal(spin.value, 50, 'typed expression above max is accepted');
+
+	spin.selectAll();
+	type('-12.5');
+	press(Key.Return);
+	assert.equal(spin.value, -12.5, 'typed value below min is accepted');
+	spin.blur();
+
+	// TweakPanel({ clampInput: false }) + per-controller clampInput(false) for numbers and vectors.
+	const params = { gain: 1, limit: 1, vec: { x: 0, y: 0 } };
+	const panel = new G.TweakPanel(canvas, { title: 'Soft', width: 260, clampInput: false });
+	const cGain = panel.add(params, 'gain', 0, 2, 0.1);
+	const cLimit = panel.add(params, 'limit', 0, 2, 0.1).clampInput(true);
+	const cVec = panel.addVector(params, 'vec', { min: -1, max: 1, step: 0.1 });
+	settle();
+
+	cGain._box.focus();
+	cGain._box.selectAll();
+	type('7.25');
+	press(Key.Return);
+	assert.equal(params.gain, 7.25, 'unclamped TweakPanel controller stores typed value beyond slider max');
+	assert.equal(cGain._slider.fraction, 1, 'slider fill stays clamped to [0, 1]');
+
+	// Dragging the slider bar still stays inside [min, max].
+	const [sx, sy] = centre(cGain._slider);
+	canvas.inputMouseMoved(sx, sy, 0, 0);
+	canvas.inputMouseButton(0, true, 'mouse');
+	canvas.inputMouseButton(0, false, 'mouse');
+	assert.ok(params.gain >= 0 && params.gain <= 2, 'dragging the slider returns within [min, max]');
+
+	// Per-controller clampInput(true) override still clamps.
+	cLimit._box.focus();
+	cLimit._box.selectAll();
+	type('9');
+	press(Key.Return);
+	assert.equal(params.limit, 2, 'per-controller clampInput(true) still clamps to max');
+
+	// Vector component respects panel clampInput: false.
+	cVec._boxes[0].focus();
+	cVec._boxes[0].selectAll();
+	type('15');
+	press(Key.Return);
+	assert.equal(params.vec.x, 15, 'vector component accepts typed value beyond range');
+
+	spin.dispose();
+	panel.dispose();
+});
+
 test('scrolling is by position: lists longer than any panel, and a log that follows its end', () => {
 	const list = new G.VirtualList(canvas);
 	list.setBounds(0, 0, 300, 200);

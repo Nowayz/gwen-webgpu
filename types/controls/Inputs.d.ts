@@ -33,6 +33,8 @@ export declare class SpinBox extends TextBox {
     _value: number;
     min: number;
     max: number;
+    /** Clamp typed values to [min, max]. Set false to let typed input exceed slider/scrub bounds. */
+    clampInput: boolean;
     /** Change per arrow press, wheel notch or button click. */
     step: number;
     /** Change per pixel dragged; null derives it from step. */
@@ -55,10 +57,12 @@ export declare class SpinBox extends TextBox {
     get value(): number;
     set value(v: number);
     /**
-     * @param v the new value (clamped to min/max)
+     * @param v the new value (clamped to min/max unless `unclamped` is true)
      * @param fire send onChange
+     * @param unclamped bypass [min, max] clamping (for manual typed input)
+     * @param typed true when originating from manual text entry
      */
-    setValue(v: any, fire?: boolean): void;
+    setValue(v: any, fire?: boolean, unclamped?: boolean, typed?: boolean): void;
     /** Text after the number, e.g. "°" or " px". */
     get unit(): string;
     set unit(u: string);

@@ -93,6 +93,8 @@ export class SpinBox extends TextBox {
 		this._value = 0;
 		this.min = -Infinity;
 		this.max = Infinity;
+		/** Clamp typed values to [min, max]. Set false to let typed input exceed slider/scrub bounds. */
+		this.clampInput = true;
 		/** Change per arrow press, wheel notch or button click. */
 		this.step = 0.1;
 		/** Change per pixel dragged; null derives it from step. */
@@ -119,17 +121,19 @@ export class SpinBox extends TextBox {
 	set value(v) { this.setValue(v); }
 
 	/**
-	 * @param v the new value (clamped to min/max)
+	 * @param v the new value (clamped to min/max unless `unclamped` is true)
 	 * @param fire send onChange
+	 * @param unclamped bypass [min, max] clamping (for manual typed input)
+	 * @param typed true when originating from manual text entry
 	 */
-	setValue(v, fire = true) {
+	setValue(v, fire = true, unclamped = false, typed = false) {
 		v = Number(v);
 		if (!Number.isFinite(v)) return;
-		v = clamp(v, this.min, this.max);
+		if (!unclamped) v = clamp(v, this.min, this.max);
 		if (v === this._value) return this.#show();
 		this._value = v;
 		this.#show();
-		if (fire) this.onChange.call(this, { value: v });
+		if (fire) this.onChange.call(this, { value: v, typed });
 	}
 
 	/** Text after the number, e.g. "°" or " px". */
@@ -185,7 +189,7 @@ export class SpinBox extends TextBox {
 	#commit() {
 		const raw = this.text.endsWith(this.unit) && this.unit ? this.text.slice(0, -this.unit.length) : this.text;
 		const v = evaluateExpression(raw);
-		if (Number.isFinite(v)) this.setValue(v);
+		if (Number.isFinite(v)) this.setValue(v, true, !this.clampInput, true);
 		if (this.hasFocus) this.setText(this.#plain(), false);
 		else this.#show();
 		this.onFinishChange.call(this, { value: this._value });

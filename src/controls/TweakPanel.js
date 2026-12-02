@@ -45,7 +45,7 @@ class ValueSlider extends Base {
 	}
 	get fraction() {
 		const c = this._c;
-		return c._max > c._min ? (c.getValue() - c._min) / (c._max - c._min) : 0;
+		return c._max > c._min ? clamp((c.getValue() - c._min) / (c._max - c._min), 0, 1) : 0;
 	}
 	render(skin) { skin.drawValueBar(this, this.fraction, this.isHovered, this.hasFocus || this._drag, this.disabled); }
 	renderFocus() {}
@@ -178,6 +178,8 @@ export class Controller {
 	min(v) { this._min = v; this._rangeChanged(); return this; }
 	max(v) { this._max = v; this._rangeChanged(); return this; }
 	step(v) { this._step = v; this._rangeChanged(); return this; }
+	/** Clamp manually typed input to [min, max] (false lets typed values exceed slider bounds). */
+	clampInput(_b = true) { return this; }
 	_rangeChanged() {}
 
 	getValue() { return this.object[this.property]; }
@@ -242,10 +244,17 @@ class NumberController extends Controller {
 		this._min = min ?? -Infinity;
 		this._max = max ?? Infinity;
 		this._step = step ?? (Number.isFinite(this._min) && Number.isFinite(this._max) ? guessStep(this._min, this._max) : 0.1);
+		this._clampInput = folder._root?.clampInput ?? true;
 		const box = (this._box = new SpinBox(this.editor));
-		box.onChange.add((_b, { value }) => this._fromEditor(value));
+		box.clampInput = this._clampInput;
+		box.onChange.add((_b, { value, typed }) => this._fromEditor(value, !!typed));
 		box.onFinishChange.add(() => this._finish());
 		this._rangeChanged();
+	}
+	clampInput(b = true) {
+		this._clampInput = !!b;
+		this._box.clampInput = this._clampInput;
+		return this;
 	}
 	_rangeChanged() {
 		const ranged = Number.isFinite(this._min) && Number.isFinite(this._max);
@@ -260,13 +269,24 @@ class NumberController extends Controller {
 		box.width = 56;
 		box.min = this._min;
 		box.max = this._max;
+		box.clampInput = this._clampInput;
 		box.step = this._step;
 		box.precision = decimals(this._step);
 		this.updateDisplay();
 	}
-	_write(v) {
+	_fromEditor(v, typed = false) {
+		this._write(v, typed);
+		this.updateDisplay();
+		this._changed();
+	}
+	_write(v, typed = false) {
 		v = Number(v);
 		if (!Number.isFinite(v)) return;
+		if (typed && !this._clampInput) {
+			v = Number(v.toFixed(12));
+			this.object[this.property] = v;
+			return;
+		}
 		if (this._step > 0 && Number.isFinite(this._min)) v = this._min + Math.round((v - this._min) / this._step) * this._step;
 		else if (this._step > 0) v = Math.round(v / this._step) * this._step;
 		v = Number(clamp(v, this._min, this._max).toFixed(Math.min(12, decimals(this._step) + 2)));
@@ -274,7 +294,7 @@ class NumberController extends Controller {
 	}
 	updateDisplay() {
 		const v = this.getValue();
-		this._box.setValue(v, false);
+		this._box.setValue(v, false, !this._clampInput);
 		// A listening controller is asked every frame: only a new value is worth a repaint.
 		if (this._slider && v !== this._shown) this._slider.redraw();
 		this._shown = v;
@@ -494,10 +514,12 @@ class VectorController extends Controller {
 		this._min = min;
 		this._max = max;
 		this._step = step;
+		this._clampInput = folder._root?.clampInput ?? true;
 		this._boxes = this._keys.map(key => {
 			const box = new SpinBox(this.editor);
 			box.dock = Pos.Left;
 			box.margin = [0, 0, 3, 0];
+			box.clampInput = this._clampInput;
 			box.onChange.add((_b, { value }) => {
 				this.getValue()[key] = value;
 				this._changed();
@@ -507,10 +529,16 @@ class VectorController extends Controller {
 		});
 		this._rangeChanged();
 	}
+	clampInput(b = true) {
+		this._clampInput = !!b;
+		for (const box of this._boxes ?? []) box.clampInput = this._clampInput;
+		return this;
+	}
 	_rangeChanged() {
 		for (const box of this._boxes ?? []) {
 			box.min = this._min;
 			box.max = this._max;
+			box.clampInput = this._clampInput;
 			box.step = this._step;
 			box.precision = decimals(this._step);
 		}
@@ -518,7 +546,7 @@ class VectorController extends Controller {
 	}
 	updateDisplay() {
 		const v = this.getValue();
-		this._boxes?.forEach((box, i) => box.setValue(v[this._keys[i]], false));
+		this._boxes?.forEach((box, i) => box.setValue(v[this._keys[i]], false, !this._clampInput));
 		return this;
 	}
 	_layout(width) {
@@ -789,14 +817,16 @@ function isVector(v) {
 export class TweakPanel extends Base {
 	/**
 	 * @param {Base} parent
-	 * @param {{ title?: string, width?: number, labelRatio?: number, maxHeight?: number }} [options]
+	 * @param {{ title?: string, width?: number, labelRatio?: number, maxHeight?: number, clampInput?: boolean }} [options]
 	 */
-	constructor(parent, { title = 'Controls', width = 280, labelRatio = 0.4, maxHeight = Infinity } = {}) {
+	constructor(parent, { title = 'Controls', width = 280, labelRatio = 0.4, maxHeight = Infinity, clampInput = true } = {}) {
 		super(parent);
 		/** Share of the width given to labels. */
 		this.labelRatio = labelRatio;
 		/** The panel grows with its contents up to this height (and its parent's). */
 		this.maxHeight = maxHeight;
+		/** Clamp manually typed numeric input to the slider's [min, max]. */
+		this.clampInput = clampInput;
 		this.onChange = new Event();
 		this.onFinishChange = new Event();
 		this.set({ padding: [1, 1, 1, 1] });

@@ -40,6 +40,8 @@ export declare class Controller {
     min(v: any): this;
     max(v: any): this;
     step(v: any): this;
+    /** Clamp manually typed input to [min, max] (false lets typed values exceed slider bounds). */
+    clampInput(_b?: boolean): this;
     _rangeChanged(): void;
     getValue(): any;
     /** Sets the property (as if edited) and fires the change handlers. */
@@ -163,6 +165,8 @@ export declare class TweakPanel extends Base {
     labelRatio: number;
     /** The panel grows with its contents up to this height (and its parent's). */
     maxHeight: number;
+    /** Clamp manually typed numeric input to the slider's [min, max]. */
+    clampInput: boolean;
     onChange: Event;
     onFinishChange: Event;
     _scroll: ScrollControl;
@@ -170,13 +174,14 @@ export declare class TweakPanel extends Base {
     _poll: any;
     /**
      * @param {Base} parent
-     * @param {{ title?: string, width?: number, labelRatio?: number, maxHeight?: number }} [options]
+     * @param {{ title?: string, width?: number, labelRatio?: number, maxHeight?: number, clampInput?: boolean }} [options]
      */
-    constructor(parent: Base, { title, width, labelRatio, maxHeight }?: {
+    constructor(parent: Base, { title, width, labelRatio, maxHeight, clampInput }?: {
         title?: string;
         width?: number;
         labelRatio?: number;
         maxHeight?: number;
+        clampInput?: boolean;
     });
     get title(): any;
     /** See TweakFolder.add(). */
