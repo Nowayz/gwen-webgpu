@@ -104,6 +104,28 @@ function graySheet(pixels, emphasis) {
 	grayscalePixels(pixels, emphasis);
 }
 
+/** How far apart two gray levels are for the eye: the contrast ratio of WCAG, 1 (the same) to 21 (black on white). */
+function contrast(a, b) {
+	const light = v => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+	return (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+}
+
+/**
+ * A gray for text that can be read on `background`: `text` itself if it stands out by `least`
+ * (4.5, what WCAG asks of body text), otherwise moved as little as that takes, further the way
+ * it leans if that is enough and to the other side of the background if it is not. White on a
+ * mid gray cannot be made to stand out, so there the text turns dark.
+ */
+function legible(text, background, least = 4.5) {
+	const t = text.r, b = background.r;
+	if (contrast(t, b) >= least) return text;
+	const leaning = t >= b ? 255 : 0, other = 255 - leaning;
+	const end = contrast(leaning, b) >= least ? leaning : contrast(other, b) >= least ? other : contrast(255, b) > contrast(0, b) ? 255 : 0;
+	let v = end === leaning ? t : b;
+	while (v !== end && contrast(v, b) < least) v += end > v ? 1 : -1;
+	return new Color(v, v, v, text.a);
+}
+
 const M = (l, t, r, b) => new Margin(l, t, r, b);
 const FADED = new Color(255, 255, 255, 50);
 const FADED_MINI = new Color(255, 255, 255, 100);
@@ -165,6 +187,54 @@ export class TexturedSkin extends Skin {
 		this.setDefaultFont('Microsoft Sans Serif', 11);
 		this.#readColours();
 		this.#sliceTextures();
+		if (this.grayscale) this.#makeLegible();
+	}
+
+	/**
+	 * In gray, text has only its brightness to stand out by. The sheet's text colours were chosen
+	 * against coloured backgrounds (white on a blue header, on a yellow highlight), and several
+	 * of them are lost on the grays those became. Every text colour is checked against the
+	 * background it is written on, read from the sheet, and moved until it can be read there.
+	 */
+	#makeLegible() {
+		const t = this.textures, k = this.colors, r = this.renderer, sheet = this.texture;
+		// The gray in the middle of a sprite, or of its top band (the title of a window, of an open category).
+		const at = (sprite, top = false) => {
+			const u = sprite.us ? (sprite.us[1] + sprite.us[2]) / 2 : (sprite.u0 + sprite.u1) / 2;
+			const v = sprite.vs ? (top ? (sprite.vs[0] + sprite.vs[1]) / 2 : (sprite.vs[1] + sprite.vs[2]) / 2) : (sprite.v0 + sprite.v1) / 2;
+			return r.pixelColour(sheet, Math.floor(u * sheet.width), Math.floor(v * sheet.height), Colors.White);
+		};
+		// A colour that lets what is under it through counts as what the two give together.
+		const over = (c, under) => { const a = c.a / 255, v = Math.round(c.r * a + under.r * (1 - a)); return new Color(v, v, v); };
+		const fix = (holder, key, background) => { holder[key] = legible(holder[key], background); };
+		const panel = at(t.panel.normal), list = at(t.categoryList.outer);
+		fix(k.window, 'titleActive', at(t.window.normal, true));
+		fix(k.window, 'titleInactive', at(t.window.inactive, true));
+		fix(k.button, 'normal', at(t.input.button.normal));
+		fix(k.button, 'hover', at(t.input.button.hovered));
+		fix(k.button, 'down', at(t.input.button.pressed));
+		for (const state of ['normal', 'hover', 'down']) {
+			fix(k.tab.active, state, at(t.tab.top.active));
+			fix(k.tab.inactive, state, at(t.tab.top.inactive));
+		}
+		fix(k.label, 'default', panel);
+		fix(k.label, 'dark', panel);
+		fix(k.tree, 'normal', at(t.tree.background));
+		fix(k.tree, 'hover', at(t.tree.background));
+		fix(k.tree, 'selected', at(t.selection));
+		const p = k.properties;
+		fix(p, 'labelNormal', over(p.lineNormal, panel));
+		fix(p, 'labelSelected', over(p.lineSelected, panel));
+		fix(p, 'labelHover', over(p.lineHover, panel));
+		fix(k, 'tooltipText', at(t.tooltip));
+		fix(k, 'selectionText', at(t.input.listBox.evenLineSelected));
+		fix(k.category, 'header', at(t.categoryList.inner, true));
+		fix(k.category, 'headerClosed', at(t.categoryList.header));
+		for (const line of [k.category.line, k.category.lineAlt]) {
+			fix(line, 'text', over(line.button, list));
+			fix(line, 'textHover', over(line.buttonHover, list));
+			fix(line, 'textSelected', over(line.buttonSelected, list));
+		}
 	}
 
 	dispose() { this.renderer.freeTexture(this.texture); }

@@ -523,6 +523,18 @@ async def main():
             check("a page drawn in it has no pixel with colour", ImageChops.difference(red, green).getbbox() is None and ImageChops.difference(green, blue).getbbox() is None)
             most = "(() => { const d = canvas.skin.texture.pixels.data; let m = 0; for (let i = 0; i < d.length; i += 4) m = Math.max(m, Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])); return m; })()"
             check("nor has its sheet", await ev(most) == 0, str(await ev(most)))
+            # Text in the gray skin can be read: measured in a frame, the darkest and the lightest pixel of a
+            # category header and of a list entry, an alternate entry and the selected one.
+            weak = await ev("""(async () => { const url = await snap(), img = new Image(); img.src = url; await img.decode();
+                const c = new OffscreenCanvas(img.width, img.height).getContext('2d'); c.drawImage(img, 0, 0); const k = img.width / canvas.width;
+                const light = v => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+                const named = n => find(app.list, c => c.name === n), out = {};
+                for (const [name, e] of [['header', find(app.list, c => c.text === 'Basic')], ['entry', named('Button')], ['alternate entry', named('Label')], ['selected entry', named('Tree View')]]) {
+                    const p = e.localPosToCanvas(0, 0), d = c.getImageData(Math.round(p.x * k) + 2, Math.round(p.y * k) + 2, Math.round(e.width * k) - 4, Math.round(e.height * k) - 4).data;
+                    let lo = 255, hi = 0; for (let i = 0; i < d.length; i += 4) { lo = Math.min(lo, d[i]); hi = Math.max(hi, d[i]); }
+                    out[name] = +((light(hi) + 0.05) / (light(lo) + 0.05)).toFixed(1); }
+                return out; })()""")
+            check("text in the gray skin stands out from what it is written on (contrast of 4 or more)", all(v >= 4 for v in weak.values()), str(weak))
             await ev("setSkin('textured'); app.statusBar.show()"); await pg.wait_for_timeout(200)
             check("the skin in colour, loaded from the same file, keeps its colour", await ev(most) > 100, str(await ev(most)))
 

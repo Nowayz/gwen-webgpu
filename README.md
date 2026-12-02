@@ -273,7 +273,9 @@ The sheet marks selections, headers and highlights with colour, and a plain desa
 leave white text on grays as light as the blue and yellow were. So what was saturated comes out
 darker in proportion (`emphasis`, 0.45 by default; 0 keeps every pixel exactly as bright as it
 was). Everything that is nearly gray on the sheet, which is its shading, its bevels and its
-inset shadows, is not touched by that and comes out at exactly its own brightness. The skin's
+inset shadows, is not touched by that and comes out at exactly its own brightness. Text colours
+are then checked against the background each is written on and moved until they stand out from
+it (a contrast of 4.5), so headers and list entries that were white on colour are dark on gray. The skin's
 own colours are all grays; what stands for your data keeps its colour: plot lines, colour
 swatches, the red of an error in the console.
 
@@ -293,7 +295,7 @@ white, meant for text on that skin's dark panels.)
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
 - `npm run test:browser` – drives both demos in headless Chrome through real WebGPU with real mouse and
-  keyboard events (about 152 checks: interaction, replay correctness also while scrolling, the large-data controls, device loss,
+  keyboard events (about 153 checks: interaction, replay correctness also while scrolling, the large-data controls, device loss,
   fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome that nothing is cut off (see "When there is not enough room").
 - `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames

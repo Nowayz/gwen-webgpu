@@ -47,7 +47,7 @@ from the thing you changed. Find it by searching, not from memory, and update it
 | The public API | `types/` (`npm run types`), the README where it describes or lists it, the JSDoc. |
 | The set of controls | The export in `src/index.js`, a page or entry in the demos, tests, the README table, `types/`. |
 | What something does | The README sentences about it, and the tests that pin the old behaviour. |
-| The tests | The counts in the README ("127 headless tests", "about 152 checks"). |
+| The tests | The counts in the README ("127 headless tests", "about 153 checks"). |
 | How fast something is | `docs/design.md` and the "Large data" table in the README, from a new run of `tools/bench`. |
 | A file name, a command, a script | Every mention of it: README, `package.json`, the docstrings in `tools/`, this file. |
 | A bug | A test that fails without the fix. |
