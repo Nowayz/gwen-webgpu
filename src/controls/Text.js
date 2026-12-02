@@ -181,7 +181,9 @@ export class Text extends Base {
 		if (this._wrap) return this.#refreshSizeWrap();
 		this.#clearLines();
 		const pad = this._padding;
-		const p = this._string ? this.skin.renderer.measureText(this._font, this._string) : new Point(1, this._font.size);
+		// Without text it is still a line tall, so that what stands in for the text (a placeholder, the
+		// caret of an empty box) is where the text will be.
+		const p = this._string ? this.skin.renderer.measureText(this._font, this._string) : new Point(1, this.skin.renderer.measureText(this._font, ' ').y);
 		const w = p.x + pad.left + pad.right;
 		const h = Math.max(p.y + pad.top + pad.bottom, this._font.size);
 		if (this.setSize(w, h)) {

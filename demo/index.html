@@ -29,17 +29,19 @@
 import * as G from '../src/index.js';
 import { UnitTest } from './unittest.js';
 import { installNativeText } from './native-text.js';
+import { loadDemoFonts, useDemoFonts } from './fonts.js';
 
 const element = document.getElementById('gui');
 try {
 	const renderer = await G.WebGPURenderer.create(element);
 	renderer.clearColor = { r: 0.17, g: 0.18, b: 0.21, a: 1 };
 	const asset = name => new URL(`../assets/${name}`, import.meta.url).href;
+	await loadDemoFonts();
 	const skins = {
-		textured: await G.TexturedSkin.load(renderer, asset('DefaultSkin.png')),
-		textured2x: await G.TexturedSkin.load(renderer, asset('DefaultSkin@2x.png')),
-		gray: await G.TexturedSkin.load(renderer, asset('DefaultSkin.png'), { grayscale: true }),
-		simple: new G.SimpleSkin(renderer),
+		textured: useDemoFonts(await G.TexturedSkin.load(renderer, asset('DefaultSkin.png'))),
+		textured2x: useDemoFonts(await G.TexturedSkin.load(renderer, asset('DefaultSkin@2x.png'))),
+		gray: useDemoFonts(await G.TexturedSkin.load(renderer, asset('DefaultSkin.png'), { grayscale: true })),
+		simple: useDemoFonts(new G.SimpleSkin(renderer)),
 	};
 	const canvas = new G.Canvas(skins.textured);
 	canvas.drawBackground = true;
@@ -55,8 +57,9 @@ try {
 	};
 	const app = new UnitTest(canvas, {
 		setSkin: applySkin,
+		prepareSkin: useDemoFonts,
 		async openWindowCanvas() {
-			const win = await G.WindowCanvas.create({ width: 320, height: 220, title: 'WindowCanvas', skin: r => new G.SimpleSkin(r) });
+			const win = await G.WindowCanvas.create({ width: 320, height: 220, title: 'WindowCanvas', skin: r => useDemoFonts(new G.SimpleSkin(r)) });
 			new G.Label(win).set({ text: 'A separate canvas with its own renderer.', dock: G.Pos.Top }).margin = [8, 8, 8, 8];
 			new G.Button(win).set({ text: 'Close', dock: G.Pos.Bottom }).onPress.add(() => win.inputQuit());
 		},

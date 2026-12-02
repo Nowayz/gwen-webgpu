@@ -13,12 +13,15 @@
 // the window, and the page scrolls when the window is too short for them, so every control is
 // in reach at any size. `?skin=light|dark|textured|gray|simple` picks the skin.
 import * as G from '../src/index.js';
+import { loadDemoFonts, useDemoFonts } from './fonts.js';
 const { Pos } = G;
 const el = document.getElementById('gui');
 const renderer = await G.WebGPURenderer.create(el);
+await loadDemoFonts();
 const skinName = new URLSearchParams(location.search).get('skin') || 'dark';
 const skin = skinName === 'textured' || skinName === 'gray' ? await G.TexturedSkin.load(renderer, '../assets/DefaultSkin.png', { grayscale: skinName === 'gray' })
 	: skinName === 'simple' ? new G.SimpleSkin(renderer) : new G.FlatSkin(renderer, skinName);
+useDemoFonts(skin);
 const canvas = new G.Canvas(skin);
 canvas.drawBackground = true;
 canvas.backgroundColor = skin.background ?? (skin.grayscale ? new G.Color(150, 170, 170).toGray() : new G.Color(150, 170, 170));

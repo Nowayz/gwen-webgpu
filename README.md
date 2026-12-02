@@ -24,7 +24,10 @@ dependencies.
 | ![Virtualized tree with expandable groups in the textured GWEN skin](docs/screenshots/textured-tree-view.png) | ![A tweak panel in the GWEN skin drawn in grays: inset text boxes, value bars, a plot](docs/screenshots/gray-tweak-panel.png) |
 
 These are pages of the controls demo rendered through WebGPU with the renderer's own text
-(`?text=gpu`); on screen the demo draws most text with the browser, over the canvas.
+(`?text=gpu`); on screen the demo draws most text with the browser, over the canvas. The demos
+use the Ubuntu fonts packed in `assets/fonts/` (Ubuntu Font Licence), so they look the same on
+every machine; the library itself uses whatever font a skin names (`skin.setDefaultFont()`,
+`skin.monoFace`), and `demo/fonts.js` shows how to give it one of your own.
 
 ## Quick start
 

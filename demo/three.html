@@ -19,6 +19,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as G from '../src/index.js';
+import { loadDemoFonts, useDemoFonts } from './fonts.js';
+await loadDemoFonts();
 
 try {
 	const renderer = new THREE.WebGPURenderer({ antialias: true });
@@ -51,7 +53,7 @@ try {
 	topCamera.lookAt(0, 0, 0);
 
 	// The GUI shares three's GPUDevice and draws into its frames.
-	const gui = await G.ThreeOverlay.create(renderer, { skin: r => new G.FlatSkin(r, 'dark') });
+	const gui = await G.ThreeOverlay.create(renderer, { skin: r => useDemoFonts(new G.FlatSkin(r, 'dark')) });
 	const canvas = gui.canvas;
 	const params = { spin: 0.4, exposure: renderer.toneMappingExposure, background: scene.background, showTopView: true, reset() { camera.position.set(4, 3, 6); controls.target.set(0, 0, 0); } };
 

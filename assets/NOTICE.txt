@@ -4,3 +4,8 @@ consumed by TexturedSkin; no GWEN source code is included in this project.
 
 DefaultSkin@2x.png is DefaultSkin.png resampled to twice its size by
 tools/make_2x_sheet.py, used to exercise high-density sheet support.
+
+fonts/Ubuntu-Regular.ttf, fonts/Ubuntu-Bold.ttf and fonts/UbuntuMono-Regular.ttf are the Ubuntu
+Font Family, Copyright 2010-2011 Canonical Ltd., unmodified, distributed under the Ubuntu Font
+Licence 1.0 (fonts/UFL.txt). The demos and the screenshots made from them use them; the library
+does not need them.

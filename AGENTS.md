@@ -9,7 +9,8 @@ runtime dependencies. `README.md` says what it does. This file says how to chang
 | --- | --- |
 | `src/` | The library. Everything public is exported from `src/index.js`. |
 | `types/` | TypeScript declarations generated from the JSDoc in `src/` (`npm run types`). Never edited by hand. |
-| `demo/` | `index.html` with `unittest.js` (a page per control family), `gallery.html`, `three.html`. |
+| `demo/` | `index.html` with `unittest.js` (a page per control family), `gallery.html`, `three.html`; `fonts.js` loads the packed fonts for them. |
+| `assets/` | The GWEN skin sheets and the Ubuntu fonts the demos use, each with its licence (`NOTICE.txt`, `fonts/UFL.txt`). |
 | `test/` | Headless tests (`*.test.mjs`) and the screenshot baselines (`screenshots/`). |
 | `tools/` | Checks and captures that drive a real browser. |
 | `docs/screenshots/` | The images the README shows. |
@@ -64,8 +65,10 @@ that is a different kind of thing (an offscreen render in place of a capture of 
 There are two sets, and they are made differently.
 
 **`test/screenshots/`** are baselines that `tools/browser_test.py` compares against. They are
-rendered offscreen (`tools/snap.js`, atlas text) in headless Chrome on its software WebGPU adapter,
-so they depend on that machine's fonts.
+rendered offscreen (`tools/snap.js`, atlas text) in headless Chrome on its software WebGPU adapter.
+The demos draw their text in the Ubuntu fonts packed in `assets/fonts/` (`demo/fonts.js`), so the
+baselines do not depend on the fonts of the machine, except for characters Ubuntu lacks (it has
+Latin, Greek and Cyrillic).
 
 - When a comparison fails, look at `tools/out/<name>-diff.png` before anything else. The difference
   is either the change you meant, or a regression. Only the first is a reason to update a baseline.

@@ -1143,7 +1143,7 @@ export class UnitTest extends G.DockBase {
 
 	/** Switches the whole canvas to a FlatSkin theme (one skin per theme, kept). */
 	useFlatSkin(theme) {
-		const skin = (this.flatSkins ??= {})[theme] ??= new G.FlatSkin(this.skin.renderer, theme);
+		const skin = (this.flatSkins ??= {})[theme] ??= this.hooks.prepareSkin?.(new G.FlatSkin(this.skin.renderer, theme)) ?? new G.FlatSkin(this.skin.renderer, theme);
 		this.hooks.setSkin?.(skin);
 		return skin;
 	}
