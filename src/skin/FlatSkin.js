@@ -9,7 +9,7 @@ export const FlatThemes = {
 	light: {
 		name: 'Light',
 		font: { face: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', size: 12 },
-		metrics: { radius: 4, frameRadius: 2, windowRadius: 7 },
+		metrics: { radius: 4, frameRadius: 2, windowRadius: 7, tabStyle: 'underline' },
 		palette: {
 			background: '#e7e9ee', panel: '#f5f6f8', panelAlt: '#eceef2',
 			surface: '#ffffff', surfaceHover: '#f2f5fa', surfaceDown: '#e1e6ee',
@@ -17,6 +17,7 @@ export const FlatThemes = {
 			text: '#1d2127', textDim: '#69717d', textDisabled: '#a7adb6',
 			accent: '#2f6fed', accentText: '#ffffff',
 			titleBar: '#e3e6ec', titleBarInactive: '#eef0f3',
+			tabInactive: '#dfe3ea', tabInactiveHover: '#eaedf3',
 			track: '#d3d8e0', thumb: '#b9c0ca', thumbHover: '#9ea6b2',
 			tooltip: '#2a2e35', tooltipText: '#f2f4f7',
 			shadow: '#0000002e', modal: '#10141a73',
@@ -26,7 +27,7 @@ export const FlatThemes = {
 	dark: {
 		name: 'Dark',
 		font: { face: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', size: 12 },
-		metrics: { radius: 4, frameRadius: 2, windowRadius: 7 },
+		metrics: { radius: 4, frameRadius: 2, windowRadius: 7, tabStyle: 'underline' },
 		palette: {
 			background: '#18191c', panel: '#232529', panelAlt: '#1e2023',
 			surface: '#2f3237', surfaceHover: '#393c42', surfaceDown: '#282a2e',
@@ -34,10 +35,29 @@ export const FlatThemes = {
 			text: '#e4e6ea', textDim: '#9a9fa8', textDisabled: '#5f636b',
 			accent: '#4d8dff', accentText: '#ffffff',
 			titleBar: '#2b2d32', titleBarInactive: '#25272b',
+			tabInactive: '#1b1d21', tabInactiveHover: '#282b31',
 			track: '#3a3d44', thumb: '#4a4e56', thumbHover: '#5d626c',
 			tooltip: '#e4e6ea', tooltipText: '#1d1f23',
 			shadow: '#00000073', modal: '#00000080',
 			danger: '#ec5d5e', success: '#3cb179', warning: '#f0b429',
+		},
+	},
+	studioLight: {
+		name: 'Studio Light',
+		font: { face: '"Jost", system-ui, -apple-system, "Segoe UI", sans-serif', size: 12 },
+		metrics: { radius: 5, frameRadius: 3, windowRadius: 8, tabStyle: 'connected' },
+		palette: {
+			background: '#f4f4f6', panel: '#f6f6f8', panelAlt: '#ebebee',
+			surface: '#ffffff', surfaceHover: '#f0f1f4', surfaceDown: '#e2e3e8',
+			input: '#ffffff', border: '#c5c7ce', borderStrong: '#9598a3',
+			text: '#161b33', textDim: '#5c606b', textDisabled: '#9ca0ab',
+			accent: '#e87e0c', accentText: '#ffffff',
+			titleBar: '#ebebee', titleBarInactive: '#f1f1f4',
+			tabInactive: '#dfe1e6', tabInactiveHover: '#e9ebef',
+			track: '#d0d7e8', thumb: '#a5b1cf', thumbHover: '#8493b8',
+			tooltip: '#161b33f5', tooltipText: '#f1f4fb',
+			shadow: '#00000033', modal: '#10142466',
+			danger: '#d93829', success: '#1c9658', warning: '#d4860a',
 		},
 	},
 };
@@ -198,7 +218,10 @@ export class FlatSkin extends Skin {
 
 	// --- tabs ------------------------------------------------------------------------------------
 
-	drawTabControl(c) { this.#body(c, this.palette.panel, this.palette.border, 0, 2); }
+	drawTabControl(c) {
+		const r = this.metrics.tabStyle === 'connected' ? Math.max(2, this.#frameRadius + 1) : 2;
+		this.#body(c, this.palette.panel, this.palette.border, 0, r);
+	}
 
 	drawTabTitleBar(c) {
 		const r = this.renderer, P = this.palette;
@@ -210,6 +233,10 @@ export class FlatSkin extends Skin {
 
 	drawTabButton(c, active, dir) {
 		const r = this.renderer, P = this.palette, w = c.width, h = c.height;
+		if (this.metrics.tabStyle === 'connected') {
+			this.#drawConnectedTabButton(c, active, dir, r, P, w, h);
+			return;
+		}
 		if (active) {
 			r.setDrawColor(P.panel);
 			r.drawFilledRect(0, 0, w, h);
@@ -223,6 +250,84 @@ export class FlatSkin extends Skin {
 		else if (dir === Pos.Left) r.drawFilledRect(w - 2, 0, 2, h);
 		else if (dir === Pos.Right) r.drawFilledRect(0, 0, 2, h);
 		else r.drawFilledRect(0, h - 2, w, 2);
+	}
+
+	/**
+	 * Connected tab style: the active tab merges seamlessly into the TabControl body
+	 * with matching fill and no dividing seam, while inactive tabs sit slightly recessed.
+	 */
+	#drawConnectedTabButton(c, active, dir, r, P, w, h) {
+		const rad = Math.max(2, Math.min(5, this.#radius - 1));
+		const inactiveFill = c.isHovered ? (P.tabInactiveHover ?? P.surfaceHover) : (P.tabInactive ?? P.panelAlt);
+		if (dir === Pos.Bottom) {
+			if (active) {
+				r.drawRoundedRect(0, -4, w, h + 4, rad, P.panel, P.border, 1);
+				r.setDrawColor(P.panel);
+				r.drawFilledRect(1, 0, Math.max(0, w - 2), 4);
+				r.drawFilledRect(0, -5, w, 4);
+				r.setDrawColor(P.border);
+				r.drawFilledRect(0, 0, 1, 4);
+				r.drawFilledRect(Math.max(0, w - 1), 0, 1, 4);
+			} else {
+				r.drawRoundedRect(0, -1, w, Math.max(4, h - 1), rad, inactiveFill, P.border, 1);
+				r.setDrawColor(inactiveFill);
+				r.drawFilledRect(1, 0, Math.max(0, w - 2), 3);
+				r.setDrawColor(P.border);
+				r.drawFilledRect(0, 0, 1, 3);
+				r.drawFilledRect(Math.max(0, w - 1), 0, 1, 3);
+			}
+		} else if (dir === Pos.Left) {
+			if (active) {
+				r.drawRoundedRect(0, 0, w + 4, h, rad, P.panel, P.border, 1);
+				r.setDrawColor(P.panel);
+				r.drawFilledRect(w - 3, 1, 4, Math.max(0, h - 2));
+				r.drawFilledRect(w + 1, 0, 4, h);
+				r.setDrawColor(P.border);
+				r.drawFilledRect(Math.max(0, w - 3), 0, 4, 1);
+				r.drawFilledRect(Math.max(0, w - 3), Math.max(0, h - 1), 4, 1);
+			} else {
+				r.drawRoundedRect(2, 0, Math.max(4, w - 1), h, rad, inactiveFill, P.border, 1);
+				r.setDrawColor(inactiveFill);
+				r.drawFilledRect(Math.max(2, w - 3), 1, 3, Math.max(0, h - 2));
+				r.setDrawColor(P.border);
+				r.drawFilledRect(Math.max(2, w - 3), 0, 3, 1);
+				r.drawFilledRect(Math.max(2, w - 3), Math.max(0, h - 1), 3, 1);
+			}
+		} else if (dir === Pos.Right) {
+			if (active) {
+				r.drawRoundedRect(-4, 0, w + 4, h, rad, P.panel, P.border, 1);
+				r.setDrawColor(P.panel);
+				r.drawFilledRect(0, 1, 4, Math.max(0, h - 2));
+				r.drawFilledRect(-5, 0, 4, h);
+				r.setDrawColor(P.border);
+				r.drawFilledRect(0, 0, 4, 1);
+				r.drawFilledRect(0, Math.max(0, h - 1), 4, 1);
+			} else {
+				r.drawRoundedRect(-1, 0, Math.max(4, w - 1), h, rad, inactiveFill, P.border, 1);
+				r.setDrawColor(inactiveFill);
+				r.drawFilledRect(0, 1, 3, Math.max(0, h - 2));
+				r.setDrawColor(P.border);
+				r.drawFilledRect(0, 0, 3, 1);
+				r.drawFilledRect(0, Math.max(0, h - 1), 3, 1);
+			}
+		} else {
+			if (active) {
+				r.drawRoundedRect(0, 0, w, h + 4, rad, P.panel, P.border, 1);
+				r.setDrawColor(P.panel);
+				r.drawFilledRect(1, h - 3, Math.max(0, w - 2), 4);
+				r.drawFilledRect(0, h + 1, w, 4);
+				r.setDrawColor(P.border);
+				r.drawFilledRect(0, Math.max(0, h - 3), 1, 4);
+				r.drawFilledRect(Math.max(0, w - 1), Math.max(0, h - 3), 1, 4);
+			} else {
+				r.drawRoundedRect(0, 2, w, Math.max(4, h - 1), rad, inactiveFill, P.border, 1);
+				r.setDrawColor(inactiveFill);
+				r.drawFilledRect(1, Math.max(2, h - 3), Math.max(0, w - 2), 3);
+				r.setDrawColor(P.border);
+				r.drawFilledRect(0, Math.max(2, h - 3), 1, 3);
+				r.drawFilledRect(Math.max(0, w - 1), Math.max(2, h - 3), 1, 3);
+			}
+		}
 	}
 
 	// --- buttons -------------------------------------------------------------------------------

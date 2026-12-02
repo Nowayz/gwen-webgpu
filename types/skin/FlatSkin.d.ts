@@ -14,6 +14,7 @@ export declare const FlatThemes: {
             radius: number;
             frameRadius: number;
             windowRadius: number;
+            tabStyle: string;
         };
         palette: {
             background: string;
@@ -32,6 +33,8 @@ export declare const FlatThemes: {
             accentText: string;
             titleBar: string;
             titleBarInactive: string;
+            tabInactive: string;
+            tabInactiveHover: string;
             track: string;
             thumb: string;
             thumbHover: string;
@@ -54,6 +57,7 @@ export declare const FlatThemes: {
             radius: number;
             frameRadius: number;
             windowRadius: number;
+            tabStyle: string;
         };
         palette: {
             background: string;
@@ -72,6 +76,51 @@ export declare const FlatThemes: {
             accentText: string;
             titleBar: string;
             titleBarInactive: string;
+            tabInactive: string;
+            tabInactiveHover: string;
+            track: string;
+            thumb: string;
+            thumbHover: string;
+            tooltip: string;
+            tooltipText: string;
+            shadow: string;
+            modal: string;
+            danger: string;
+            success: string;
+            warning: string;
+        };
+    };
+    studioLight: {
+        name: string;
+        font: {
+            face: string;
+            size: number;
+        };
+        metrics: {
+            radius: number;
+            frameRadius: number;
+            windowRadius: number;
+            tabStyle: string;
+        };
+        palette: {
+            background: string;
+            panel: string;
+            panelAlt: string;
+            surface: string;
+            surfaceHover: string;
+            surfaceDown: string;
+            input: string;
+            border: string;
+            borderStrong: string;
+            text: string;
+            textDim: string;
+            textDisabled: string;
+            accent: string;
+            accentText: string;
+            titleBar: string;
+            titleBarInactive: string;
+            tabInactive: string;
+            tabInactiveHover: string;
             track: string;
             thumb: string;
             thumbHover: string;

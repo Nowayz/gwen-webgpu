@@ -2882,3 +2882,40 @@ test('sorting helpers: natural keys, radix sorts and the stable reverse', async 
 		assert.deepEqual(up, iota().sort((a, b) => (words[a] < words[b] ? 1 : words[a] > words[b] ? -1 : a - b)), `reverse, round ${round}`);
 	}
 });
+
+test('FlatThemes.studioLight and FlatSkin connected tab style render across all strip directions', () => {
+	const prevSkin = canvas.skin;
+	const r = prevSkin.renderer;
+	const skin = new G.FlatSkin(r, 'studioLight');
+	assert.equal(skin.metrics.tabStyle, 'connected', 'studioLight enables connected tabs');
+	assert.equal(skin.colors.tab.active.normal.toHex(), G.Color.from('#161b33').toHex(), 'active tab text uses dark ink');
+	assert.equal(skin.palette.tabInactive.toHex(), G.Color.from('#dfe1e6').toHex(), 'inactive tabs are desaturated gray');
+
+	// JSON round-trip preserves connected tabStyle and custom palette keys.
+	const exported = JSON.parse(JSON.stringify(skin.theme()));
+	assert.equal(exported.metrics.tabStyle, 'connected');
+	const clone = new G.FlatSkin(r, 'light');
+	assert.equal(clone.metrics.tabStyle, 'underline');
+	clone.applyTheme(exported);
+	assert.equal(clone.metrics.tabStyle, 'connected');
+
+	// Switching back to a built-in underline theme resets tabStyle cleanly.
+	clone.applyTheme(G.FlatThemes.dark);
+	assert.equal(clone.metrics.tabStyle, 'underline');
+
+	canvas.setSkin(skin, true);
+	const tc = new G.TabControl(canvas);
+	tc.setBounds(20, 20, 320, 180);
+	tc.addPage('Controls & Look');
+	const t2 = tc.addPage('Debug');
+	tc.addPage('Shaders');
+	for (const pos of [Pos.Top, Pos.Bottom, Pos.Left, Pos.Right]) {
+		tc.setTabStripPosition(pos);
+		t2.press();
+		settle();
+		assert.ok(t2.isActive, `active tab rendered cleanly for dock ${pos}`);
+	}
+
+	tc.dispose();
+	canvas.setSkin(prevSkin, true);
+});
