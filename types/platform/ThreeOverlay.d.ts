@@ -29,12 +29,19 @@ export declare class ThreeOverlay {
     /**
      * @param {any} threeRenderer a THREE.WebGPURenderer (initialised, or it is initialised here)
      * @param {{ skin?: (renderer: WebGPURenderer) => import('../skin/Skin.js').Skin | Promise<import('../skin/Skin.js').Skin>,
-     *           passThrough?: boolean, scale?: number }} [options]
+     *           passThrough?: boolean, scale?: number, defaultFonts?: boolean, fontBaseUrl?: string|URL,
+     *           fonts?: Record<string, any>, fallbackFonts?: any[], slugWeight?: boolean|'auto', slugSupersample?: boolean }} [options]
      */
-    static create(threeRenderer: any, { skin, passThrough, scale }?: {
+    static create(threeRenderer: any, { skin, passThrough, scale, defaultFonts, fontBaseUrl, fonts, fallbackFonts, slugWeight, slugSupersample, }?: {
         skin?: (renderer: WebGPURenderer) => import('../skin/Skin.js').Skin | Promise<import('../skin/Skin.js').Skin>;
         passThrough?: boolean;
         scale?: number;
+        defaultFonts?: boolean;
+        fontBaseUrl?: string | URL;
+        fonts?: Record<string, any>;
+        fallbackFonts?: any[];
+        slugWeight?: boolean | 'auto';
+        slugSupersample?: boolean;
     }): Promise<ThreeOverlay>;
     constructor(threeRenderer: any, renderer: any, canvas: any, host: any);
     /**

@@ -179,8 +179,10 @@ export declare class Font {
     facename: string;
     size: number;
     bold: boolean;
+    /** Enables OpenSlug optical weight boost (`ShaderFlags.Weight`, `coverage = sqrt(coverage)`). */
+    opticalWeight: boolean;
     /** Renderer-private cache slot. */
     data: any;
-    constructor(facename?: string, size?: number, bold?: boolean);
+    constructor(facename?: string, size?: number, bold?: boolean, opticalWeight?: boolean);
     get key(): string;
 }

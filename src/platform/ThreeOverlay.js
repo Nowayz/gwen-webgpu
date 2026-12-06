@@ -1,5 +1,6 @@
 import { Canvas } from '../controls/Canvas.js';
 import { WebGPURenderer } from '../render/WebGPURenderer.js';
+import { loadSlugFontSource } from '../render/SlugFonts.js';
 import { FlatSkin } from '../skin/FlatSkin.js';
 import { DomHost } from './DomHost.js';
 
@@ -25,14 +26,36 @@ export class ThreeOverlay {
 	/**
 	 * @param {any} threeRenderer a THREE.WebGPURenderer (initialised, or it is initialised here)
 	 * @param {{ skin?: (renderer: WebGPURenderer) => import('../skin/Skin.js').Skin | Promise<import('../skin/Skin.js').Skin>,
-	 *           passThrough?: boolean, scale?: number }} [options]
+	 *           passThrough?: boolean, scale?: number, defaultFonts?: boolean, fontBaseUrl?: string|URL,
+	 *           fonts?: Record<string, any>, fallbackFonts?: any[], slugWeight?: boolean|'auto', slugSupersample?: boolean }} [options]
 	 */
-	static async create(threeRenderer, { skin = r => new FlatSkin(r, 'dark'), passThrough = true, scale = 1 } = {}) {
+	static async create(threeRenderer, {
+		skin = r => new FlatSkin(r, 'dark'),
+		passThrough = true,
+		scale = 1,
+		defaultFonts = true,
+		fontBaseUrl,
+		fonts,
+		fallbackFonts,
+		slugWeight,
+		slugSupersample,
+	} = {}) {
 		if (!threeRenderer.backend?.device && threeRenderer.init) await threeRenderer.init();
 		const backend = threeRenderer.backend, device = backend?.device;
 		if (!device) throw new Error('ThreeOverlay needs a three.js WebGPURenderer running on WebGPU (not its WebGL fallback).');
 		const format = backend.utils?.getPreferredCanvasFormat?.() ?? navigator.gpu.getPreferredCanvasFormat();
-		const renderer = new WebGPURenderer(device, { format });
+		const renderer = new WebGPURenderer(device, { format, slugWeight, slugSupersample });
+		if (defaultFonts !== false) await renderer.loadDefaultFonts(fontBaseUrl);
+		if (fonts) {
+			for (const [name, src] of Object.entries(fonts)) {
+				const bold = /\bbold\b/i.test(name);
+				const base = name.replace(/\s+bold$/i, '');
+				await renderer.loadFont(base, src, { bold });
+			}
+		}
+		if (fallbackFonts) {
+			for (const src of fallbackFonts) renderer.addFallbackFont(await loadSlugFontSource(src));
+		}
 		const canvas = new Canvas(await skin(renderer));
 		canvas.scale = scale;
 		const host = new DomHost(threeRenderer.domElement, canvas, { autoStart: false, autoResize: false, passThrough, alwaysRedraw: true });

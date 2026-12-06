@@ -610,7 +610,8 @@ class FolderHeader extends Base {
 		this._label.alignment = Pos.Left | Pos.CenterV;
 		this._label.textPadding = [22, 0, 0, 0];
 		this._label.text = title;
-		this._label.setFont(this.skin.defaultFont.facename, this.skin.defaultFont.size, true);
+		this._label.opticalWeight = true;
+		this._label.setFont(this.skin.defaultFont.facename, this.skin.defaultFont.size, true, true);
 	}
 	render(skin) {
 		const r = skin.renderer, k = skin.colors;

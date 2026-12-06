@@ -108,7 +108,7 @@ export class TexturedSkin extends Skin {
 		this.texture = texture;
 		/** Sheet pixels per layout unit (2 for a 1024-wide sheet). */
 		this.sheetScale = texture.width / LAYOUT_SIZE;
-		this.setDefaultFont('Microsoft Sans Serif', 11);
+		this.setDefaultFont('Ubuntu', 11);
 		this.#readColours();
 		this.#sliceTextures();
 	}

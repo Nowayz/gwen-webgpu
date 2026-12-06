@@ -23,8 +23,11 @@ export declare class Label extends Base {
     set alignment(a: number);
     get font(): any;
     set font(f: any);
+    /** Enables OpenSlug optical weight boost (`ShaderFlags.Weight`) for headings and titles. */
+    get opticalWeight(): boolean;
+    set opticalWeight(b: boolean);
     /** Gives the label its own font. */
-    setFont(facename: any, size: any, bold?: boolean): void;
+    setFont(facename: any, size: any, bold?: boolean, opticalWeight?: boolean): void;
     get textColor(): any;
     set textColor(c: any);
     get textColorOverride(): any;

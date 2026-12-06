@@ -298,6 +298,7 @@ export class TabTitleBar extends Label {
 	constructor(parent, name) {
 		super(parent, name);
 		this.mouseInputEnabled = true;
+		this.opticalWeight = true;
 		this.set({ textPadding: [5, 2, 5, 2] });
 		this.set({ padding: [1, 2, 1, 2] });
 		this.dragSetPackage(true, WINDOW_MOVE);

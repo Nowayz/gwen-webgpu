@@ -100,9 +100,11 @@ export class Calendar extends Base {
 		this._title = new Label(head);
 		this._title.dock = Pos.Fill;
 		this._title.alignment = Pos.Center;
+		this._title.opticalWeight = true;
 		this._weekdays = Array.from({ length: 7 }, () => {
 			const l = new Label(this);
 			l.alignment = Pos.Center;
+			l.opticalWeight = true;
 			l.makeColorDim();
 			return l;
 		});

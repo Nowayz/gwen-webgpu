@@ -4,3 +4,18 @@ consumed by TexturedSkin; no GWEN source code is included in this project.
 
 DefaultSkin@2x.png is DefaultSkin.png resampled to twice its size by
 tools/make_2x_sheet.py, used to exercise high-density sheet support.
+
+Pre-compiled OpenSlug v7.6 vector fonts in assets/fonts/ (compiled via openslug-font):
+
+- assets/fonts/sans-regular.slug and assets/fonts/sans-bold.slug:
+  Ubuntu Regular and Ubuntu Bold (https://github.com/google/fonts/tree/main/ufl/ubuntu),
+  Copyright 2010, 2011 Canonical Ltd., licensed under the Ubuntu Font Licence 1.0
+  (full licence text in assets/fonts/UFL.txt).
+
+- assets/fonts/serif-regular.slug:
+  IBM Plex Serif (https://github.com/IBM/plex), Copyright © 2017 IBM Corp.,
+  licensed under the SIL Open Font License 1.1.
+
+- assets/fonts/mono-regular.slug:
+  JetBrains Mono NL (https://github.com/JetBrains/JetBrainsMono), Copyright 2020
+  The JetBrains Mono Project Authors, licensed under the SIL Open Font License 1.1.

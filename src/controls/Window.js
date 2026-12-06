@@ -138,6 +138,7 @@ export class WindowControl extends ResizableControl {
 
 		const title = (this._title = new Label(bar));
 		title.alignment = Pos.Left | Pos.CenterV;
+		title.opticalWeight = true;
 		title.text = 'Window';
 		title.dock = Pos.Fill;
 		title.padding = [8, 0, 0, 0];

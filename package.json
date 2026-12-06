@@ -41,6 +41,9 @@
 		"canvas",
 		"immediate"
 	],
+	"dependencies": {
+		"openslug": "github:Nowayz/OpenSlug"
+	},
 	"devDependencies": {
 		"@webgpu/types": "^0.1.74",
 		"three": "^0.187.0",

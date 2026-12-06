@@ -205,12 +205,14 @@ export const Colors = Object.freeze({
 
 /** Description of a font. Renderers attach their own cached data to it. */
 export class Font {
-	constructor(facename = 'Arial', size = 10, bold = false) {
+	constructor(facename = 'Ubuntu', size = 10, bold = false, opticalWeight = false) {
 		this.facename = facename;
 		this.size = size;
 		this.bold = bold;
+		/** Enables OpenSlug optical weight boost (`ShaderFlags.Weight`, `coverage = sqrt(coverage)`). */
+		this.opticalWeight = !!opticalWeight;
 		/** Renderer-private cache slot. */
 		this.data = null;
 	}
-	get key() { return `${this.bold ? 'b' : 'n'}|${this.size}|${this.facename}`; }
+	get key() { return `${this.bold ? 'b' : 'n'}${this.opticalWeight ? 'w' : ''}|${this.size}|${this.facename}`; }
 }

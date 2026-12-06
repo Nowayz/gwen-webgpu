@@ -62,6 +62,7 @@ export class WindowCanvas extends Canvas {
 
 		const label = (this._title = new Label(bar));
 		label.alignment = Pos.Left | Pos.CenterV;
+		label.opticalWeight = true;
 		label.text = title;
 		label.dock = Pos.Fill;
 		label.padding = [8, 0, 0, 0];

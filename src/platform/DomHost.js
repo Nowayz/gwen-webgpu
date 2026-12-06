@@ -106,6 +106,8 @@ export class DomHost {
 	#captured = null;
 	/** Buttons of the pointer that the GUI was told are down, as PointerEvent.buttons bits. */
 	#buttons = 0;
+	#fontHook = null;
+	#prevFontLoaded = null;
 	/** @internal The cursor this host last set, so that an overlay can hand the cursor back. */
 	_cursorSet = null;
 
@@ -189,6 +191,11 @@ export class DomHost {
 		this.stop();
 		this.#abort.abort();
 		this.#observer?.disconnect();
+		if (this.#fontHook && this.renderer?.onFontLoaded === this.#fontHook) {
+			this.renderer.onFontLoaded = this.#prevFontLoaded;
+		}
+		this.#fontHook = null;
+		this.#prevFontLoaded = null;
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -373,14 +380,18 @@ export class DomHost {
 		clipboard('cut', 'Ctrl+X');
 		clipboard('paste', 'Ctrl+V');
 
-		// Glyphs rasterised before a web font arrived used a fallback face.
-		if (globalThis.document?.fonts) {
-			document.fonts.addEventListener('loadingdone', () => {
-				this.renderer.clearFontCache?.();
+		// Re-layout and redraw if OpenSlug fonts are loaded dynamically after startup.
+		if (this.renderer && 'onFontLoaded' in this.renderer) {
+			const prev = this.renderer.onFontLoaded;
+			const onLoaded = (...args) => {
+				prev?.(...args);
 				canvas.onScaleChanged();
 				canvas.invalidateChildren(true);
 				canvas.redraw();
-			}, { signal });
+			};
+			this.#prevFontLoaded = prev;
+			this.#fontHook = onLoaded;
+			this.renderer.onFontLoaded = onLoaded;
 		}
 	}
 

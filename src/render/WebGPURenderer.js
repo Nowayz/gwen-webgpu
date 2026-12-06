@@ -1,55 +1,56 @@
+import {
+	GlyphShaderFlags,
+	OpenSlugRenderer,
+	SLUG_VERTEX_STRIDE,
+	SLUG_VERTEX_WORDS,
+	ShaderFlags,
+	SlugMeshBuilder,
+	buildAlbumMesh,
+	layoutText,
+	mat4Ortho,
+} from 'openslug';
 import { Colors, Point } from '../core/types.js';
 import { State } from '../core/State.js';
 import { Renderer, Texture } from './Renderer.js';
+import { SlugFontRegistry, loadSlugFontSource } from './SlugFonts.js';
+import { SlugShapeCache } from './SlugShapes.js';
 
 /**
- * WebGPU renderer.
+ * WebGPU renderer powered exclusively by OpenSlug for font glyph and applicable
+ * vector shape rendering.
  *
  * Design:
- *  - Everything is an axis-aligned quad, drawn as one instance of a 4-vertex
- *    triangle strip. An instance (96 bytes) carries a rectangle, a uv
- *    rectangle, four corner colours and shape parameters. The fragment shader
- *    either samples the atlas, or evaluates a signed distance field for
- *    anti-aliased rounded boxes, outlines, soft shadows and line segments.
- *  - A single shared atlas holds the white texel used for flat fills, every
- *    glyph, the skin sheet and small images, so a typical frame is ONE draw
- *    call. Large images, cached controls and application textures shown
- *    through drawTextureView() split the batch.
- *  - Clipping is done on the CPU against the current clip rectangle (trivial
- *    for axis-aligned quads), so clip changes never break a batch, and fully
- *    clipped quads cost nothing. Clipped shapes stay exact because their
- *    shape coordinates travel in the uv channel, which clipping remaps.
- *  - Quads are snapped to device pixels edge by edge, so adjacent rectangles
- *    tile without seams at any pixel ratio.
- *  - Replay: each control's instances are recorded. When a control and its
- *    subtree have not changed since the previous frame and are drawn at the
- *    same place under the same clip, their instances are copied from the
- *    previous frame instead of being generated again.
- *  - Text is drawn from per-glyph atlas entries at three subpixel offsets,
- *    with pair kerning; strings that need shaping (Arabic, Indic, combining
- *    marks, …) are rasterised as whole runs instead.
- *  - Controls flagged cacheToTexture render into offscreen targets that are
+ *  - Font glyphs, rounded rectangles, rounded borders, circles, rings, lines,
+ *    polylines, circular arcs, flat fills and 1D gradients are rendered
+ *    exclusively with OpenSlug's resolution-independent quadratic Bézier GPU
+ *    pipelines (`OpenSlugRenderer` + `OPENSLUG_WGSL`).
+ *  - Non-applicable raster operations — bitmap images/sprites (`drawTexturedRect`),
+ *    cached control textures (`drawCache`), soft multi-pixel blurred drop shadows
+ *    (`drawShadow`), 4-corner bilinear gradients (HSV square), and application
+ *    GPU textures (`drawTextureView`) — render through a minimal instanced quad
+ *    pipeline interleaved with OpenSlug batches in strict painter's order inside
+ *    the same `GPURenderPassEncoder`.
+ *  - Clipping is performed on the CPU for axis-aligned quads, solid rects, glyphs
+ *    and axis-aligned vector shapes (using OpenSlug's em-space clipBox + edge
+ *    dilation masking); rotated lines, arcs and direct-stroke polylines that
+ *    straddle a clip edge use hardware scissor rectangles automatically.
+ *  - Replay: each control's quad instances and OpenSlug vertices/indices are
+ *    recorded. When a control and its subtree have not changed since the previous
+ *    frame and are drawn at the same place (or shifted by whole device pixels
+ *    when scrolling/dragging), both streams are copied and shifted in place.
+ *  - Controls flagged `cacheToTexture` render into offscreen targets that are
  *    re-used until the control is redrawn.
- *  - A lost device is replaced and every resource rebuilt (see onDeviceLost).
+ *  - A lost device is replaced and every resource rebuilt (see `setDevice`).
  */
 
-const W = 24; // 32-bit words per instance
+const W = 24; // 32-bit words per non-Slug quad instance
 const INSTANCE_BYTES = W * 4;
-const KIND_TEX = 0, KIND_BOX = 1, KIND_SEG = 2;
+const KIND_TEX = 0, KIND_SHADOW = 1;
 const ATLAS_SIZE = 2048;
 const ATLAS_MAX_ITEM = 1024;
-/** Atlas pages beyond what the images need before stale glyphs are dropped. */
-const ATLAS_SPARE_PAGES = 2;
-const MAX_RUNS_PER_FONT = 512;
-const SUBPIXEL_BINS = 3;
-// Shaped strings kept per font, in two generations: when the young one is full it becomes the
-// old one and the old one is dropped, so what is still being drawn survives and the rest goes.
-const SHAPE_CACHE_ENTRIES = 4096;
-const SHAPE_CACHE_CHARS = 600000;
-// Strips of the atlas being filled with new glyphs before they are uploaded together.
-const STAGES = 3;
 const CACHE_FORMAT = 'rgba8unorm';
 const MAIN = 'main';
+const SHAPE_ATLAS = Symbol('shapeAtlas');
 
 const VIEW_STRUCT = /* wgsl */ `struct View { size : vec2f, linearOut : f32, pad : f32 }
 @group(0) @binding(0) var<uniform> view : View;
@@ -60,6 +61,7 @@ fn finish(c : vec4f) -> vec4f {
 	return vec4f(toLinear(c.rgb / c.a) * c.a, c.a);
 }`;
 
+/** Minimal quad shader for raster textures, 4-corner bilinear gradients, and soft blurred shadows. */
 const SHADER = /* wgsl */ `${VIEW_STRUCT}
 @group(1) @binding(0) var tex : texture_2d<f32>;
 @group(1) @binding(1) var smp : sampler;
@@ -75,7 +77,6 @@ struct VOut {
 	@location(6) @interpolate(flat) a : vec4f,
 	@location(7) @interpolate(flat) b : vec4f,
 	@location(8) @interpolate(flat) kind : u32,
-	@location(9) @interpolate(flat) border : vec4f,
 }
 
 @vertex fn vs(
@@ -93,7 +94,6 @@ struct VOut {
 	out.c00 = c00; out.c10 = c10; out.c01 = c01; out.c11 = c11;
 	out.a = a; out.b = b;
 	out.kind = misc.x;
-	out.border = unpack4x8unorm(misc.y);
 	return out;
 }
 
@@ -109,23 +109,10 @@ fn roundBox(p : vec2f, half : vec2f, r : f32) -> f32 {
 	if (in.kind == 0u) {
 		return finish(vec4f(s.rgb * c.rgb, s.a) * c.a);
 	}
-	if (in.kind == 1u) {
-		let d = roundBox(in.uv - in.a.xy, in.a.zw, in.b.x);
-		var coverage = clamp(0.5 - d, 0.0, 1.0);
-		if (in.b.z > 0.0) { coverage = 1.0 - smoothstep(-in.b.z, in.b.z, d); }
-		let fill = vec4f(c.rgb * c.a, c.a);
-		var col = fill;
-		if (in.b.y > 0.0) {
-			let edge = vec4f(in.border.rgb * in.border.a, in.border.a);
-			col = mix(edge, fill, clamp(0.5 - (d + in.b.y), 0.0, 1.0));
-		}
-		return finish(col * coverage);
-	}
-	let pa = in.uv - in.a.xy;
-	let ba = in.a.zw - in.a.xy;
-	let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-	let d = length(pa - ba * h) - in.b.x;
-	return finish(vec4f(c.rgb * c.a, c.a) * clamp(0.5 - d, 0.0, 1.0));
+	// Soft blurred drop shadow (KIND_SHADOW).
+	let d = roundBox(in.uv - in.a.xy, in.a.zw, in.b.x);
+	let coverage = 1.0 - smoothstep(-in.b.z, in.b.z, d);
+	return finish(vec4f(c.rgb * c.a, c.a) * coverage);
 }`;
 
 /** WGSL pieces for each kind of application texture drawTextureView() can show. */
@@ -188,7 +175,7 @@ struct VOut { @builtin(position) position : vec4f, @location(0) uv : vec2f, @loc
 	return finish(vec4f(rgb * in.tint.rgb * alpha, alpha));
 }`;
 
-/** Shelf packer over one atlas texture. */
+/** Shelf packer over one raster image atlas texture (skin sheets and small images). */
 class AtlasPage {
 	#shelves = [];
 	#nextY = 0;
@@ -211,7 +198,6 @@ class AtlasPage {
 		for (const shelf of this.#shelves) {
 			if (shelf.h >= ph && shelf.x + pw <= this.size && (!best || shelf.h < best.h)) best = shelf;
 		}
-		// Open a new shelf rather than waste a much taller one.
 		if (!best || best.h > ph * 1.5) {
 			if (this.#nextY + ph <= this.size) {
 				best = { x: 0, y: this.#nextY, h: ph };
@@ -227,7 +213,7 @@ class AtlasPage {
 	}
 }
 
-/** Where a drawable image lives: a bind group plus its uv rectangle. */
+/** Where a drawable raster image lives: a bind group plus its uv rectangle. */
 class Region {
 	constructor(bindGroup, u0, v0, u1, v1, texelU, texelV, own = null) {
 		this.bindGroup = bindGroup;
@@ -236,30 +222,6 @@ class Region {
 		this.texelU = texelU; this.texelV = texelV;
 		/** GPUTexture owned exclusively by this region, if any. */
 		this.own = own;
-	}
-}
-
-class FontData {
-	constructor(css, ascent, descent) {
-		this.css = css;
-		this.ascent = ascent;
-		this.height = ascent + descent;
-		/** @type {Map<number, object>} code point → glyph (its bitmaps at other subpixel offsets hang off it) */
-		this.glyphs = new Map();
-		/** The same for ASCII, which is most text, without the hashing. */
-		this.ascii = new Array(128).fill(null);
-		/** @type {Map<number, number>} pair → kerning adjustment in device pixels */
-		this.kerning = new Map();
-		/** Kerning of ASCII pairs; NaN where not measured yet. */
-		this.asciiKerning = new Float32Array(128 * 128).fill(NaN);
-		/** Widest glyph box so far: how far from its pen position a glyph can reach. */
-		this.reach = 0;
-		/** @type {Map<string, object>} strings laid out glyph by glyph (see #shape) */
-		this.shapes = new Map();
-		this.oldShapes = new Map();
-		this.shapeChars = 0;
-		/** @type {Map<string, object>} whole shaped strings, for scripts that cannot be drawn glyph by glyph */
-		this.runs = new Map();
 	}
 }
 
@@ -287,7 +249,7 @@ class CacheTarget {
 	}
 }
 
-/** Instance storage for one frame. */
+/** Non-Slug quad instance storage for one frame. */
 class InstanceBuffer {
 	constructor(capacity) {
 		this.resize(capacity);
@@ -302,14 +264,54 @@ class InstanceBuffer {
 	}
 }
 
+/** OpenSlug 68-byte vertex + uint32 index stream storage for one frame (supports replay). */
+class SlugStreamBuffer {
+	constructor(vCap = 4096, iCap = 8192) {
+		this.vCap = 0;
+		this.iCap = 0;
+		this.resizeVerts(vCap, 0);
+		this.resizeIndices(iCap, 0);
+	}
+	resizeVerts(capacity, keep = 0) {
+		const buf = new ArrayBuffer(capacity * SLUG_VERTEX_STRIDE);
+		const u8 = new Uint8Array(buf);
+		if (keep && this.u8) u8.set(this.u8.subarray(0, keep * SLUG_VERTEX_STRIDE));
+		this.buf = buf;
+		this.u8 = u8;
+		this.f32 = new Float32Array(buf);
+		this.u32 = new Uint32Array(buf);
+		this.vCap = capacity;
+	}
+	resizeIndices(capacity, keep = 0) {
+		const idx = new Uint32Array(capacity);
+		if (keep && this.idx) idx.set(this.idx.subarray(0, keep));
+		this.idx = idx;
+		this.iCap = capacity;
+	}
+}
+
 const mulAlpha = (c, o) => ((c & 0x00ffffff) | (Math.round((c >>> 24) * o) << 24)) >>> 0;
+const rgbaToColorRGBA = c => ({
+	r: (c & 255) / 255,
+	g: ((c >>> 8) & 255) / 255,
+	b: ((c >>> 16) & 255) / 255,
+	a: ((c >>> 24) & 255) / 255,
+});
+const scissorEqual = (a, b) => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]);
+
+/**
+ * @typedef {import('openslug').SlugFontData | string | URL | ArrayBuffer | Uint8Array} FontSource
+ */
 
 export class WebGPURenderer extends Renderer {
 	/**
-	 * Requests a device and configures `element` for it.
+	 * Requests a device, configures `element` for it, and loads the bundled default
+	 * OpenSlug `.slug` fonts (unless `defaultFonts: false` is passed).
 	 * @param {HTMLCanvasElement|OffscreenCanvas} element
 	 * @param {{ device?: GPUDevice, alphaMode?: GPUCanvasAlphaMode, powerPreference?: GPUPowerPreference,
-	 *           colorSpace?: 'auto'|'srgb'|'linear' }} [options]
+	 *           colorSpace?: 'auto'|'srgb'|'linear', defaultFonts?: boolean, fontBaseUrl?: string|URL,
+	 *           fonts?: Record<string, FontSource>, fallbackFonts?: FontSource[],
+	 *           slugWeight?: boolean|'auto', slugSupersample?: boolean }} [options]
 	 */
 	static async create(element, options = {}) {
 		if (!globalThis.navigator?.gpu) throw new Error('WebGPU is not available in this browser.');
@@ -322,10 +324,28 @@ export class WebGPURenderer extends Renderer {
 		const context = element.getContext('webgpu');
 		const alphaMode = options.alphaMode ?? 'premultiplied';
 		context.configure({ device, format, alphaMode });
-		const renderer = new WebGPURenderer(device, { context, format, colorSpace: options.colorSpace });
+		const renderer = new WebGPURenderer(device, {
+			context,
+			format,
+			colorSpace: options.colorSpace,
+			slugWeight: options.slugWeight,
+			slugSupersample: options.slugSupersample,
+		});
 		renderer.#contextConfig = { format, alphaMode };
-		// Only a device the renderer asked for is replaced automatically when lost.
 		if (owns) renderer.#deviceOptions = { powerPreference: options.powerPreference };
+		if (options.defaultFonts !== false) await renderer.loadDefaultFonts(options.fontBaseUrl);
+		if (options.fonts) {
+			for (const [name, src] of Object.entries(options.fonts)) {
+				const bold = /\bbold\b/i.test(name);
+				const base = name.replace(/\s+bold$/i, '');
+				await renderer.loadFont(base, src, { bold });
+			}
+		}
+		if (options.fallbackFonts) {
+			for (const src of options.fallbackFonts) {
+				renderer.addFallbackFont(await loadSlugFontSource(src));
+			}
+		}
 		return renderer;
 	}
 
@@ -341,9 +361,10 @@ export class WebGPURenderer extends Renderer {
 
 	/**
 	 * @param {GPUDevice} device
-	 * @param {{ context?: GPUCanvasContext, format?: GPUTextureFormat, colorSpace?: 'auto'|'srgb'|'linear' }} [options]
+	 * @param {{ context?: GPUCanvasContext, format?: GPUTextureFormat, colorSpace?: 'auto'|'srgb'|'linear',
+	 *           slugWeight?: boolean|'auto', slugSupersample?: boolean }} [options]
 	 */
-	constructor(device, { context = null, format = 'bgra8unorm', colorSpace = 'auto' } = {}) {
+	constructor(device, { context = null, format = 'bgra8unorm', colorSpace = 'auto', slugWeight = 'auto', slugSupersample = false } = {}) {
 		super();
 		this.device = device;
 		this.context = context;
@@ -359,6 +380,19 @@ export class WebGPURenderer extends Renderer {
 		 */
 		this.colorSpace = colorSpace ?? 'auto';
 		/**
+		 * OpenSlug optical weight boost (`ShaderFlags.Weight`, `coverage = sqrt(coverage)`).
+		 * `'auto'` enables it on linear-light targets and whenever a font/heading sets
+		 * `opticalWeight: true`; set `true` to force it on all text or `false` to restrict
+		 * it to explicit `font.opticalWeight` headings.
+		 * @type {boolean|'auto'}
+		 */
+		this.slugWeight = slugWeight;
+		/**
+		 * OpenSlug adaptive up-to-4×4 supersampling (`ShaderFlags.Super`) for vector shapes.
+		 * GWEN text always enables `ShaderFlags.Super`.
+		 */
+		this.slugSupersample = !!slugSupersample;
+		/**
 		 * Where the next frame goes. Leave null to draw to `context`. To composite
 		 * the GUI over your own frame set
 		 * `{ view, width, height, format?, encoder?, clearColor? }`: with an
@@ -371,24 +405,27 @@ export class WebGPURenderer extends Renderer {
 		/** Replay unchanged subtrees from the previous frame (see Base.doRender). */
 		this.replayEnabled = true;
 		/** Counters for the last finished frame; gpuMs needs a gpuTimer. */
-		this.stats = { quads: 0, drawCalls: 0, passes: 0, replayed: 0, gpuMs: NaN };
+		this.stats = { quads: 0, drawCalls: 0, passes: 0, replayed: 0, bytes: 0, gpuMs: NaN, slugVertices: 0, slugTriangles: 0, slugDrawCalls: 0, slugShaderFlags: 0 };
 		/**
 		 * A GpuTimer measuring the GUI's passes (as 'gui') when the renderer
 		 * submits its own work. Assign `new GpuTimer(renderer.device)`.
 		 * @type {import('./GpuTimer.js').GpuTimer|null}
 		 */
 		this.gpuTimer = null;
-		/**
-		 * Called with the GPUDeviceLostInfo when the device is lost. A device the
-		 * renderer created itself is replaced automatically; for a shared device
-		 * (e.g. three.js's) obtain a new one and pass it to setDevice().
-		 */
+		/** Called with the GPUDeviceLostInfo when the device is lost. */
 		this.onDeviceLost = null;
 		/** Called after the renderer switched to a new device. */
 		this.onDeviceRestored = null;
+		/** Called whenever a new OpenSlug font finishes loading. */
+		this.onFontLoaded = null;
 
-		this.#cur = new InstanceBuffer(1024);
-		this.#prev = new InstanceBuffer(1024);
+		this.#cur = new InstanceBuffer(256);
+		this.#prev = new InstanceBuffer(256);
+		this.#slugCur = new SlugStreamBuffer(4096, 8192);
+		this.#slugPrev = new SlugStreamBuffer(4096, 8192);
+		this.#meshBuilder = new SlugMeshBuilder(64, 96);
+		this.#fonts = new SlugFontRegistry();
+		this.#shapeCache = new SlugShapeCache();
 		this.#init();
 	}
 
@@ -396,11 +433,26 @@ export class WebGPURenderer extends Renderer {
 	#deviceOptions = null;
 	#lost = false;
 	#destroyed = false;
+	/** @type {OpenSlugRenderer} */
+	#slug;
+	/** @type {SlugFontRegistry} */
+	#fonts;
+	/** @type {SlugShapeCache} */
+	#shapeCache;
+	/** @type {SlugMeshBuilder} */
+	#meshBuilder;
+
+	/** The underlying `OpenSlugRenderer` instance powering vector glyphs and shapes. */
+	get openSlug() { return this.#slug; }
 
 	#init() {
 		this.#lost = false;
 		this.#initPipelineState();
 		this.#initAtlas();
+		this.#slug = new OpenSlugRenderer(this.device, {
+			format: this.format,
+			linearVertexColor: this.#useLinear(this.format),
+		});
 		this.#watchDevice(this.device);
 	}
 
@@ -419,9 +471,8 @@ export class WebGPURenderer extends Renderer {
 	get deviceLost() { return this.#lost; }
 
 	/**
-	 * Moves every resource to `device`: pipelines, the atlas (images are copied
-	 * back from their decoded sources, glyphs are re-rasterised on demand) and
-	 * the canvas configuration. Cached controls are re-rendered.
+	 * Moves every resource to `device`: quad pipelines, OpenSlug renderer, raster
+	 * image atlas, OpenSlug font/shape textures, and canvas configuration.
 	 */
 	setDevice(device) {
 		this.device = device;
@@ -430,8 +481,7 @@ export class WebGPURenderer extends Renderer {
 		this.#viewers = new WeakMap();
 		this.#pipelines.clear();
 		this.#gpuBuffer = null;
-		this.#fonts.clear();
-		this.#fontGeneration++;
+		this.#shapeCache.onDeviceLost();
 		this.#generation++;
 		this.#init();
 		for (const texture of this.#ownTextures) {
@@ -440,14 +490,67 @@ export class WebGPURenderer extends Renderer {
 		for (const texture of this.#atlasTextures) {
 			Object.assign(texture.data, this.#atlasRegion(texture.source, texture.width, texture.height));
 		}
-		this.#pageLimit = this.#pages.length + ATLAS_SPARE_PAGES;
-		this.#resetPending = false;
 		if (this.context && this.#contextConfig) this.context.configure({ device, ...this.#contextConfig });
 		this.onDeviceRestored?.(device);
 	}
 
 	// ------------------------------------------------------------------------------------------
-	// pipelines
+	// OpenSlug font API
+
+	/**
+	 * Loads the bundled default OpenSlug `.slug` fonts (sans regular/bold, serif, mono).
+	 * @param {string | URL} [baseUrl]
+	 */
+	async loadDefaultFonts(baseUrl) {
+		await this.#fonts.loadDefaults(baseUrl);
+		this.#generation++;
+		this.onFontLoaded?.();
+	}
+
+	/**
+	 * Loads a `.slug`, `.ttf`, `.otf`, or `.ttc` font (from URL, ArrayBuffer, Uint8Array,
+	 * or `SlugFontData`) and registers it with OpenSlug under `name`.
+	 * @param {string} name family name or slot (`'sans'`, `'serif'`, `'mono'`, or custom)
+	 * @param {FontSource} source
+	 * @param {{ bold?: boolean, fallback?: boolean }} [options]
+	 */
+	async loadFont(name, source, options = {}) {
+		const slugFont = await loadSlugFontSource(source);
+		this.registerFont(name, slugFont, options);
+		return slugFont;
+	}
+
+	/**
+	 * Synchronously registers an already-parsed/compiled OpenSlug `SlugFontData`.
+	 * @param {string} name
+	 * @param {import('openslug').SlugFontData} slugFont
+	 * @param {{ bold?: boolean, fallback?: boolean }} [options]
+	 */
+	registerFont(name, slugFont, options = {}) {
+		this.#fonts.register(name, slugFont, options);
+		this.#generation++;
+		this.onFontLoaded?.();
+	}
+
+	/**
+	 * Appends an OpenSlug `SlugFontData` to the fallback font chain for missing code points
+	 * (e.g. CJK, Arabic, Emoji).
+	 * @param {import('openslug').SlugFontData} slugFont
+	 */
+	addFallbackFont(slugFont) {
+		this.#fonts.addFallback(slugFont);
+		this.#generation++;
+		this.onFontLoaded?.();
+	}
+
+	/** Clears shaped-string caches (keeps registered OpenSlug fonts). */
+	clearFontCache() {
+		this.#fonts.clearShapeCaches();
+		this.#generation++;
+	}
+
+	// ------------------------------------------------------------------------------------------
+	// non-Slug quad & viewer pipelines (textures, soft shadows, 4-corner bilinear gradients, TextureView)
 
 	#pipelines = new Map();
 	#shader;
@@ -476,7 +579,6 @@ export class WebGPURenderer extends Renderer {
 		this.#viewerState.clear();
 	}
 
-	/** Shader module and bind group layout for one kind of viewed texture, created on first use. */
 	#viewer(variant) {
 		let state = this.#viewerState.get(variant);
 		if (state) return state;
@@ -567,42 +669,13 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	// ------------------------------------------------------------------------------------------
-	// atlas
+	// raster image atlas (skin sheets & images only — never glyphs)
 
 	#pages = [];
 	#white;
-	/** Textures living in the atlas; their bitmaps are kept so the atlas can be rebuilt. */
 	#atlasTextures = new Set();
-	/** Textures with their own GPU texture; sources kept for device recovery. */
 	#ownTextures = new Set();
-	#resetPending = false;
-	/** Pages the atlas may grow to before it is rebuilt without its stale glyphs. */
-	#pageLimit = 1 + ATLAS_SPARE_PAGES;
-	/** Changes whenever atlas coordinates change, which invalidates recorded instances. */
 	#generation = 0;
-
-	/**
-	 * Starts the atlas afresh: glyphs are simply dropped (they are re-rasterised
-	 * on demand) and images are copied back in. This keeps memory bounded when
-	 * glyphs accumulate, e.g. after many scale changes.
-	 */
-	#resetAtlas() {
-		this.#resetPending = false;
-		this.#stages.length = 0;
-		for (const page of this.#pages) page.texture.destroy();
-		this.#fonts.clear();
-		this.#fontGeneration++;
-		this.#generation++;
-		this.#initAtlas();
-		for (const texture of this.#atlasTextures) {
-			Object.assign(texture.data, this.#atlasRegion(texture.source, texture.width, texture.height));
-		}
-		// Images stay through a reset, so only pages beyond theirs can be won back. Counting
-		// from here keeps an atlas full of images (a browser of thumbnails, say) from being
-		// rebuilt every frame for nothing.
-		this.#pageLimit = this.#pages.length + ATLAS_SPARE_PAGES;
-		this.#resetPending = false;
-	}
 
 	#initAtlas() {
 		this.#pages = [new AtlasPage(this)];
@@ -613,8 +686,6 @@ export class WebGPURenderer extends Renderer {
 		this.#white = new Region(page.bindGroup, u, v, u, v, 1 / page.size, 1 / page.size);
 	}
 
-	/** Copies `source` (anything copyExternalImageToTexture accepts) into the atlas. */
-	/** Room for w×h in the atlas: the page and where on it. */
 	#allocSpot(w, h) {
 		let page, spot;
 		for (page of this.#pages) if ((spot = page.alloc(w, h))) break;
@@ -622,8 +693,6 @@ export class WebGPURenderer extends Renderer {
 			page = new AtlasPage(this);
 			this.#pages.push(page);
 			spot = page.alloc(w, h);
-			// Too many pages means stale glyphs are piling up; rebuild before the next frame.
-			if (this.#pages.length > this.#pageLimit) this.#resetPending = true;
 		}
 		return [page, spot];
 	}
@@ -639,53 +708,6 @@ export class WebGPURenderer extends Renderer {
 		return new Region(page.bindGroup, spot.x / s, spot.y / s, (spot.x + w) / s, (spot.y + h) / s, 1 / s, 1 / s);
 	}
 
-	// New glyphs are not uploaded one by one. The atlas fills in shelves, so the glyphs that
-	// first appear together land side by side: they are drawn into a canvas that stands for
-	// the shelf, and the part of it that changed goes to the GPU in one copy before the frame
-	// is drawn. A screen of unseen text costs a handful of uploads instead of hundreds.
-	#stages = [];
-	#stageClock = 0;
-
-	/** The canvas standing for the shelf that `spot` is on, flushing another shelf's if need be. */
-	#stageFor(page, spot) {
-		const stages = this.#stages;
-		let stage = stages.find(s => s.page === page && s.y === spot.shelfY);
-		if (!stage) {
-			if (stages.length < STAGES) {
-				const canvas = new OffscreenCanvas(ATLAS_SIZE, spot.shelfH);
-				stages.push((stage = { canvas, ctx: canvas.getContext('2d'), page: null, y: 0, x0: Infinity, x1: -Infinity, font: '', used: 0 }));
-			} else {
-				stage = stages.reduce((a, b) => (a.used <= b.used ? a : b));
-				this.#flushStage(stage);
-			}
-			if (stage.canvas.height !== spot.shelfH) stage.canvas.height = spot.shelfH;   // also clears it and resets the context
-			else stage.ctx.clearRect(0, 0, ATLAS_SIZE, spot.shelfH);
-			stage.page = page;
-			stage.y = spot.shelfY;
-			stage.font = '';
-			stage.ctx.fillStyle = '#fff';
-			stage.ctx.textBaseline = 'alphabetic';
-		}
-		stage.used = ++this.#stageClock;
-		return stage;
-	}
-
-	#flushStage(stage) {
-		if (stage.x1 > stage.x0 && stage.page) {
-			this.device.queue.copyExternalImageToTexture(
-				{ source: stage.canvas, origin: [stage.x0, 0] },
-				{ texture: stage.page.texture, origin: [stage.x0, stage.y], premultipliedAlpha: true },
-				[stage.x1 - stage.x0, stage.canvas.height],
-			);
-		}
-		stage.x0 = Infinity;
-		stage.x1 = -Infinity;
-	}
-
-	#flushStages() {
-		for (const stage of this.#stages) if (stage.x1 > stage.x0) this.#flushStage(stage);
-	}
-
 	#ownRegion(source, w, h) {
 		const texture = this.device.createTexture({
 			label: 'gwen-image',
@@ -698,44 +720,86 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	// ------------------------------------------------------------------------------------------
-	// instance stream
+	// interleaved quad + OpenSlug streams
 
 	#cur;
 	#prev;
-	#count = 0;
+	#quadCount = 0;
+	#slugCur;
+	#slugPrev;
+	#slugVCount = 0;
+	#slugICount = 0;
+	#primCount = 0;
 	#gpuBuffer = null;
 	#batches = [];
 	#batch = null;
 	#frame = 0;
 
-	#reserve(n) {
-		const need = this.#count + n;
-		if (need > this.#cur.capacity) this.#cur.resize(Math.max(need, this.#cur.capacity * 2), this.#count);
+	#reserveQuad(n) {
+		const need = this.#quadCount + n;
+		if (need > this.#cur.capacity) this.#cur.resize(Math.max(need, this.#cur.capacity * 2), this.#quadCount);
 	}
 
-	#append(bindGroup, variant, count) {
+	#reserveSlug(vExtra, iExtra) {
+		const vNeed = this.#slugVCount + vExtra;
+		if (vNeed > this.#slugCur.vCap) this.#slugCur.resizeVerts(Math.max(vNeed, this.#slugCur.vCap * 2), this.#slugVCount);
+		const iNeed = this.#slugICount + iExtra;
+		if (iNeed > this.#slugCur.iCap) this.#slugCur.resizeIndices(Math.max(iNeed, this.#slugCur.iCap * 2), this.#slugICount);
+	}
+
+	#appendQuad(bindGroup, variant, count) {
 		const batch = this.#batch;
-		if (batch && batch.bindGroup === bindGroup && batch.variant === variant) {
+		if (batch && batch.kind === 'quad' && batch.bindGroup === bindGroup && batch.variant === variant) {
 			batch.count += count;
 		} else {
-			this.#batches.push((this.#batch = { bindGroup, variant, first: this.#count, count }));
+			this.#batches.push((this.#batch = { kind: 'quad', bindGroup, variant, first: this.#quadCount, count }));
 		}
-		this.#count += count;
+		this.#quadCount += count;
 	}
 
-	/**
-	 * Appends one quad given in device pixels, clipped against the clip rectangle.
-	 * `a`/`b` are the shape parameters described in SHADER; for textured quads
-	 * `a` is the uv clamp rectangle.
-	 */
-	#emit(bindGroup, variant, x0, y0, x1, y1, u0, v0, u1, v1, c00, c10, c01, c11,
-		a0 = 0, a1 = 0, a2 = 1, a3 = 1, b0 = 0, b1 = 0, b2 = 0, kind = KIND_TEX, border = 0) {
+	#appendSlug(source, shaderFlags, scissor, vCount, iCount) {
+		const batch = this.#batch;
+		if (batch && batch.kind === 'slug' && batch.source === source && batch.shaderFlags === shaderFlags && scissorEqual(batch.scissor, scissor)) {
+			batch.vCount += vCount;
+			batch.iCount += iCount;
+		} else {
+			this.#batches.push((this.#batch = {
+				kind: 'slug',
+				source,
+				shaderFlags,
+				scissor,
+				firstV: this.#slugVCount,
+				vCount,
+				firstI: this.#slugICount,
+				iCount,
+			}));
+		}
+		this.#slugVCount += vCount;
+		this.#slugICount += iCount;
+	}
+
+	/** Copies vertices & indices from a built OpenSlugMeshData into `#slugCur` and records a slug batch. */
+	#appendSlugMesh(source, mesh, extraFlags = 0, scissor = null) {
+		const vCnt = mesh.vertexCount, iCnt = mesh.indexCount;
+		if (!vCnt || !iCnt) return;
+		this.#reserveSlug(vCnt, iCnt);
+		const baseV = this.#slugVCount, baseI = this.#slugICount;
+		const srcBytes = new Uint8Array(mesh.vertices, 0, vCnt * SLUG_VERTEX_STRIDE);
+		this.#slugCur.u8.set(srcBytes, baseV * SLUG_VERTEX_STRIDE);
+		const srcIdx = mesh.indices, dstIdx = this.#slugCur.idx;
+		for (let i = 0; i < iCnt; i++) dstIdx[baseI + i] = baseV + srcIdx[i];
+		const flags = (mesh.shaderFlags | extraFlags) & 0xff;
+		this.#appendSlug(source, flags, scissor, vCnt, iCnt);
+	}
+
+	/** Appends one non-Slug quad (texture, 4-corner bilinear gradient, or soft blur shadow). */
+	#emitQuad(bindGroup, variant, x0, y0, x1, y1, u0, v0, u1, v1, c00, c10, c01, c11,
+		a0 = 0, a1 = 0, a2 = 1, a3 = 1, b0 = 0, b1 = 0, b2 = 0, kind = KIND_TEX) {
 		const f = this.scale * this.pixelRatio;
 		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
 		const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
 		if (x1 <= x0 || y1 <= y0) return;
 		if (x0 < cx0 || y0 < cy0 || x1 > cx1 || y1 > cy1) {
-			// Cut by the clip rectangle, or outside it altogether: whoever is recording learns which side.
 			this.#noteCut((x0 < cx0 ? 1 : 0) | (y0 < cy0 ? 2 : 0) | (x1 > cx1 ? 4 : 0) | (y1 > cy1 ? 8 : 0), cx0, cy0, cx1, cy1);
 			if (x1 <= cx0 || y1 <= cy0 || x0 >= cx1 || y0 >= cy1) return;
 		}
@@ -743,11 +807,9 @@ export class WebGPURenderer extends Renderer {
 		const o = this.opacity;
 		if (o < 1) {
 			c00 = mulAlpha(c00, o); c10 = mulAlpha(c10, o); c01 = mulAlpha(c01, o); c11 = mulAlpha(c11, o);
-			border = mulAlpha(border, o);
 		}
 
 		if (x0 < cx0 || y0 < cy0 || x1 > cx1 || y1 > cy1) {
-			// Partially clipped: shrink the quad and remap uv (and colours, if it is a gradient).
 			const w = x1 - x0, h = y1 - y0;
 			const p0 = x0 < cx0 ? (cx0 - x0) / w : 0, p1 = x1 > cx1 ? (cx1 - x0) / w : 1;
 			const q0 = y0 < cy0 ? (cy0 - y0) / h : 0, q1 = y1 > cy1 ? (cy1 - y0) / h : 1;
@@ -767,15 +829,167 @@ export class WebGPURenderer extends Renderer {
 		if (x1 > this.#bx1) this.#bx1 = x1;
 		if (y1 > this.#by1) this.#by1 = y1;
 
-		this.#reserve(1);
-		const i = this.#count * W, F = this.#cur.f32, U = this.#cur.u32;
+		this.#reserveQuad(1);
+		const i = this.#quadCount * W, F = this.#cur.f32, U = this.#cur.u32;
 		F[i] = x0; F[i + 1] = y0; F[i + 2] = x1; F[i + 3] = y1;
 		F[i + 4] = u0; F[i + 5] = v0; F[i + 6] = u1; F[i + 7] = v1;
 		U[i + 8] = c00; U[i + 9] = c10; U[i + 10] = c01; U[i + 11] = c11;
 		F[i + 12] = a0; F[i + 13] = a1; F[i + 14] = a2; F[i + 15] = a3;
 		F[i + 16] = b0; F[i + 17] = b1; F[i + 18] = b2; F[i + 19] = 0;
-		U[i + 20] = kind; U[i + 21] = border; U[i + 22] = 0; U[i + 23] = 0;
-		this.#append(bindGroup, variant, 1);
+		U[i + 20] = kind; U[i + 21] = 0; U[i + 22] = 0; U[i + 23] = 0;
+		this.#appendQuad(bindGroup, variant, 1);
+		this.#primCount++;
+	}
+
+	/**
+	 * Emits a pixel-snapped flat or 1D-gradient rectangle through OpenSlug's
+	 * `SOLID_QUAD_SENTINEL` fast path, coalescing into the currently active OpenSlug
+	 * batch whenever compatible (zero curve/band texture lookups).
+	 */
+	#emitSolidRect(x0, y0, x1, y1, c00, c10, c01, c11) {
+		const f = this.scale * this.pixelRatio;
+		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
+		const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
+		if (x1 <= x0 || y1 <= y0) return;
+		if (x0 < cx0 || y0 < cy0 || x1 > cx1 || y1 > cy1) {
+			this.#noteCut((x0 < cx0 ? 1 : 0) | (y0 < cy0 ? 2 : 0) | (x1 > cx1 ? 4 : 0) | (y1 > cy1 ? 8 : 0), cx0, cy0, cx1, cy1);
+			if (x1 <= cx0 || y1 <= cy0 || x0 >= cx1 || y0 >= cy1) return;
+		}
+
+		const o = this.opacity;
+		if (o < 1) {
+			c00 = mulAlpha(c00, o); c10 = mulAlpha(c10, o); c01 = mulAlpha(c01, o); c11 = mulAlpha(c11, o);
+		}
+		if ((c00 >>> 24) === 0 && (c10 >>> 24) === 0 && (c01 >>> 24) === 0 && (c11 >>> 24) === 0) return;
+
+		if (x0 < cx0 || y0 < cy0 || x1 > cx1 || y1 > cy1) {
+			const w = x1 - x0, h = y1 - y0;
+			const p0 = x0 < cx0 ? (cx0 - x0) / w : 0, p1 = x1 > cx1 ? (cx1 - x0) / w : 1;
+			const q0 = y0 < cy0 ? (cy0 - y0) / h : 0, q1 = y1 > cy1 ? (cy1 - y0) / h : 1;
+			if (c00 !== c10 || c00 !== c01 || c00 !== c11) {
+				const n00 = bilerp(c00, c10, c01, c11, p0, q0), n10 = bilerp(c00, c10, c01, c11, p1, q0);
+				const n01 = bilerp(c00, c10, c01, c11, p0, q1), n11 = bilerp(c00, c10, c01, c11, p1, q1);
+				c00 = n00; c10 = n10; c01 = n01; c11 = n11;
+			}
+			x1 = x0 + w * p1; x0 += w * p0;
+			y1 = y0 + h * q1; y0 += h * q0;
+		}
+		if (x1 <= x0 || y1 <= y0) return;
+		if (x0 < this.#bx0) this.#bx0 = x0;
+		if (y0 < this.#by0) this.#by0 = y0;
+		if (x1 > this.#bx1) this.#bx1 = x1;
+		if (y1 > this.#by1) this.#by1 = y1;
+
+		// Reuse active unscissored standard-coverage OpenSlug batch (SOLID_QUAD_SENTINEL ignores textures),
+		// avoiding temporary LRU polyline albums so replayed solid rects never pin evicted curves.
+		const active = this.#batch;
+		const transient = active && active.source && typeof active.source === 'object' && 'album' in active.source;
+		const canJoin = active && active.kind === 'slug' && !active.scissor && !transient && !(active.shaderFlags & 0xc0);
+		const source = canJoin ? active.source : SHAPE_ATLAS;
+		const flags = canJoin ? active.shaderFlags : 0;
+
+		this.#reserveSlug(4, 6);
+		const baseV = this.#slugVCount, baseI = this.#slugICount;
+		const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
+		const invW = 1 / (x1 - x0), invH = 1 / (y1 - y0);
+
+		// 4 vertices: 0=(x0,y0) c00, 1=(x1,y0) c10, 2=(x1,y1) c11, 3=(x0,y1) c01
+		let w = baseV * SLUG_VERTEX_WORDS;
+		F[w] = x0; F[w + 1] = y0; F[w + 2] = 0; F[w + 3] = 0;
+		F[w + 4] = 0; F[w + 5] = 0; U[w + 6] = 0; U[w + 7] = 0x0000ffff;
+		F[w + 8] = invW; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invH;
+		F[w + 12] = 0; F[w + 13] = 0; F[w + 14] = 0; F[w + 15] = 0;
+		U[w + 16] = c00 >>> 0;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = x1; F[w + 1] = y0; F[w + 2] = 0; F[w + 3] = 0;
+		F[w + 4] = 1; F[w + 5] = 0; U[w + 6] = 0; U[w + 7] = 0x0000ffff;
+		F[w + 8] = invW; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invH;
+		F[w + 12] = 0; F[w + 13] = 0; F[w + 14] = 0; F[w + 15] = 0;
+		U[w + 16] = c10 >>> 0;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = x1; F[w + 1] = y1; F[w + 2] = 0; F[w + 3] = 0;
+		F[w + 4] = 1; F[w + 5] = 1; U[w + 6] = 0; U[w + 7] = 0x0000ffff;
+		F[w + 8] = invW; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invH;
+		F[w + 12] = 0; F[w + 13] = 0; F[w + 14] = 0; F[w + 15] = 0;
+		U[w + 16] = c11 >>> 0;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = x0; F[w + 1] = y1; F[w + 2] = 0; F[w + 3] = 0;
+		F[w + 4] = 0; F[w + 5] = 1; U[w + 6] = 0; U[w + 7] = 0x0000ffff;
+		F[w + 8] = invW; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invH;
+		F[w + 12] = 0; F[w + 13] = 0; F[w + 14] = 0; F[w + 15] = 0;
+		U[w + 16] = c01 >>> 0;
+
+		I[baseI] = baseV; I[baseI + 1] = baseV + 1; I[baseI + 2] = baseV + 2;
+		I[baseI + 3] = baseV; I[baseI + 4] = baseV + 2; I[baseI + 5] = baseV + 3;
+
+		this.#appendSlug(source, flags, null, 4, 6);
+		this.#primCount++;
+	}
+
+	/**
+	 * Emits a cached `SlugShapeData` from `#shapeCache` with an axis-aligned or
+	 * rotated affine transform, applying exact CPU `clipBox` clipping for axis-aligned
+	 * shapes and hardware scissor fallback when a rotated shape straddles the clip rect.
+	 */
+	#emitSlugShape(shape, transform, rgba, gradient = undefined) {
+		if (!shape || shape.bandCountX === 0 || shape.bandCountY === 0) return;
+		const c = this.opacity < 1 ? mulAlpha(rgba, this.opacity) : rgba;
+		if ((c >>> 24) === 0 && (!gradient || gradient.color2.a === 0)) return;
+
+		const f = this.scale * this.pixelRatio;
+		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
+		const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
+		if (cx1 <= cx0 || cy1 <= cy0) {
+			this.#noteCut(15, cx0, cy0, cx1, cy1);
+			return;
+		}
+
+		const { m00, m01, m10, m11, tx, ty } = transform;
+		const b = shape.bounds;
+		const axisAligned = Math.abs(m01) < 1e-7 && Math.abs(m10) < 1e-7;
+
+		let bx0, by0, bx1, by1;
+		if (axisAligned) {
+			const ox0 = m00 * b.minX + tx, ox1 = m00 * b.maxX + tx;
+			const oy0 = m11 * b.minY + ty, oy1 = m11 * b.maxY + ty;
+			bx0 = Math.min(ox0, ox1); bx1 = Math.max(ox0, ox1);
+			by0 = Math.min(oy0, oy1); by1 = Math.max(oy0, oy1);
+		} else {
+			const c0x = m00 * b.minX + m01 * b.minY + tx, c0y = m10 * b.minX + m11 * b.minY + ty;
+			const c1x = m00 * b.maxX + m01 * b.minY + tx, c1y = m10 * b.maxX + m11 * b.minY + ty;
+			const c2x = m00 * b.maxX + m01 * b.maxY + tx, c2y = m10 * b.maxX + m11 * b.maxY + ty;
+			const c3x = m00 * b.minX + m01 * b.maxY + tx, c3y = m10 * b.minX + m11 * b.maxY + ty;
+			bx0 = Math.min(c0x, c1x, c2x, c3x) - 1;
+			bx1 = Math.max(c0x, c1x, c2x, c3x) + 1;
+			by0 = Math.min(c0y, c1y, c2y, c3y) - 1;
+			by1 = Math.max(c0y, c1y, c2y, c3y) + 1;
+		}
+
+		const cut = (bx0 < cx0 ? 1 : 0) | (by0 < cy0 ? 2 : 0) | (bx1 > cx1 ? 4 : 0) | (by1 > cy1 ? 8 : 0);
+		if (cut) {
+			this.#noteCut(cut, cx0, cy0, cx1, cy1);
+			if (bx1 <= cx0 || by1 <= cy0 || bx0 >= cx1 || by0 >= cy1) return;
+		}
+
+		const rx0 = Math.max(bx0, cx0), ry0 = Math.max(by0, cy0);
+		const rx1 = Math.min(bx1, cx1), ry1 = Math.min(by1, cy1);
+		if (rx0 < this.#bx0) this.#bx0 = rx0;
+		if (ry0 < this.#by0) this.#by0 = ry0;
+		if (rx1 > this.#bx1) this.#bx1 = rx1;
+		if (ry1 > this.#by1) this.#by1 = ry1;
+
+		const mb = this.#meshBuilder;
+		mb.reset();
+		const clipBox = cut && axisAligned ? { minX: cx0, minY: cy0, maxX: cx1, maxY: cy1 } : undefined;
+		const scissor = cut && !axisAligned ? [cx0, cy0, cx1 - cx0, cy1 - cy0] : null;
+		mb.addShape(shape, transform, rgbaToColorRGBA(c), gradient, clipBox);
+		const mesh = mb.build();
+		const extraFlags = this.slugSupersample ? ShaderFlags.Super : 0;
+		this.#appendSlugMesh(SHAPE_ATLAS, mesh, extraFlags, scissor);
+		this.#primCount++;
 	}
 
 	/** Snaps a logical rectangle (relative to the render offset) to device pixels. */
@@ -783,39 +997,40 @@ export class WebGPURenderer extends Renderer {
 		const f = this.scale * this.pixelRatio;
 		let x0 = Math.round((x + this.offsetX) * f), y0 = Math.round((y + this.offsetY) * f);
 		let x1 = Math.round((x + w + this.offsetX) * f), y1 = Math.round((y + h + this.offsetY) * f);
-		// Keep hairlines alive when the scale would round them away.
 		if (x1 === x0 && w > 0) x1 = x0 + 1;
 		if (y1 === y0 && h > 0) y1 = y0 + 1;
 		return [x0, y0, x1, y1];
 	}
 
-	/** A textured (or flat, via the white texel) quad in logical coordinates. */
+	/** A textured (or 4-corner bilinear gradient, via the white texel) quad in logical coordinates. */
 	#quad(region, x, y, w, h, u0, v0, u1, v1, c00, c10, c01, c11, clamp = null) {
 		const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
-		if (clamp) this.#emit(region.bindGroup, MAIN, x0, y0, x1, y1, u0, v0, u1, v1, c00, c10, c01, c11, clamp[0], clamp[1], clamp[2], clamp[3]);
-		else this.#emit(region.bindGroup, MAIN, x0, y0, x1, y1, u0, v0, u1, v1, c00, c10, c01, c11);
+		if (clamp) this.#emitQuad(region.bindGroup, MAIN, x0, y0, x1, y1, u0, v0, u1, v1, c00, c10, c01, c11, clamp[0], clamp[1], clamp[2], clamp[3]);
+		else this.#emitQuad(region.bindGroup, MAIN, x0, y0, x1, y1, u0, v0, u1, v1, c00, c10, c01, c11);
 	}
 
 	// ------------------------------------------------------------------------------------------
-	// replay of unchanged subtrees
+	// replay of unchanged subtrees (tracks both quad instances and OpenSlug vertices/indices)
 
 	#recStack = [];
 	#replayed = 0;
-	// Bounds, in device pixels, of what the record being made has drawn so far.
 	#bx0 = Infinity;
 	#by0 = Infinity;
 	#bx1 = -Infinity;
 	#by1 = -Infinity;
 	#boundsStack = [];
 
-	/** @internal Starts recording the instances `control` emits. */
+	/** @internal Starts recording the quads and OpenSlug primitives `control` emits. */
 	beginRecord(control) {
 		if (!this.replayEnabled || this.#targetStack.length) return null;
 		let rec = control._replay;
 		if (!rec || rec.renderer !== this) rec = control._replay = { renderer: this, children: [] };
 		rec.stamp = State.paintStamp;
-		rec.start = this.#count;
-		rec.batchIndex = this.#batches.length - 1;
+		rec.qStart = this.#quadCount;
+		rec.svStart = this.#slugVCount;
+		rec.siStart = this.#slugICount;
+		rec.primStart = this.#primCount;
+		rec.batchIndex = Math.max(0, this.#batches.length - 1);
 		rec.valid = true;
 		rec.children.length = 0;
 		rec.cut = 0;
@@ -830,23 +1045,33 @@ export class WebGPURenderer extends Renderer {
 	/** @internal Finishes the record started by beginRecord(). */
 	endRecord(_control, rec) {
 		this.#recStack.pop();
-		rec.end = this.#count;
+		rec.qEnd = this.#quadCount;
+		rec.svEnd = this.#slugVCount;
+		rec.siEnd = this.#slugICount;
+		rec.prims = this.#primCount - rec.primStart;
 		rec.frame = this.#frame;
 		rec.bx0 = this.#bx0; rec.by0 = this.#by0; rec.bx1 = this.#bx1; rec.by1 = this.#by1;
-		// What it drew is part of what its parent drew.
 		const saved = this.#boundsStack;
 		this.#by1 = Math.max(saved.pop(), rec.by1);
 		this.#bx1 = Math.max(saved.pop(), rec.bx1);
 		this.#by0 = Math.min(saved.pop(), rec.by0);
 		this.#bx0 = Math.min(saved.pop(), rec.bx0);
-		// The batch runs the record's instances belong to, in order.
+
 		const segments = (rec.segments ??= []);
 		segments.length = 0;
 		const batches = this.#batches;
-		for (let i = Math.max(0, rec.batchIndex); i < batches.length; i++) {
+		for (let i = rec.batchIndex; i < batches.length; i++) {
 			const b = batches[i];
-			const from = Math.max(b.first, rec.start), to = Math.min(b.first + b.count, rec.end);
-			if (to > from) segments.push(b.bindGroup, b.variant, to - from);
+			if (b.kind === 'quad') {
+				const from = Math.max(b.first, rec.qStart), to = Math.min(b.first + b.count, rec.qEnd);
+				if (to > from) segments.push({ kind: 'quad', bindGroup: b.bindGroup, variant: b.variant, count: to - from });
+			} else {
+				const iFrom = Math.max(b.firstI, rec.siStart), iTo = Math.min(b.firstI + b.iCount, rec.siEnd);
+				if (iTo > iFrom) {
+					const vFrom = Math.max(b.firstV, rec.svStart), vTo = Math.min(b.firstV + b.vCount, rec.svEnd);
+					segments.push({ kind: 'slug', source: b.source, shaderFlags: b.shaderFlags, scissor: b.scissor, vCount: vTo - vFrom, iCount: iTo - iFrom });
+				}
+			}
 		}
 		this.#recStack.at(-1)?.children.push(rec);
 	}
@@ -855,7 +1080,6 @@ export class WebGPURenderer extends Renderer {
 		const f = this.scale * this.pixelRatio;
 		rec.ox = this.offsetX + control._x; rec.oy = this.offsetY + control._y;
 		rec.cx = this.clipX; rec.cy = this.clipY; rec.cw = this.clipW; rec.ch = this.clipH;
-		// The same rectangle as #emit clips to.
 		rec.dx0 = Math.round(this.clipX * f); rec.dy0 = Math.round(this.clipY * f);
 		rec.dx1 = Math.round((this.clipX + this.clipW) * f); rec.dy1 = Math.round((this.clipY + this.clipH) * f);
 		rec.opacity = this.opacity;
@@ -863,13 +1087,6 @@ export class WebGPURenderer extends Renderer {
 		rec.gen = this.#generation;
 	}
 
-	/**
-	 * Something was cut off, or left out, at the given sides (1 left, 2 top, 4 right, 8 bottom)
-	 * of the clip rectangle [cx0, cy0, cx1, cy1]. Every record being made whose own clip
-	 * rectangle has that edge is marked: its content depends on where it lies relative to
-	 * that edge, so it cannot simply be moved along that axis. A record further out with a
-	 * wider clip is not affected: the edge that did the cutting moves with its content.
-	 */
 	#noteCut(sides, cx0, cy0, cx1, cy1) {
 		const stack = this.#recStack;
 		for (let i = stack.length - 1; i >= 0 && sides; i--) {
@@ -889,13 +1106,9 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	/**
-	 * @internal Copies the instances of an unchanged subtree from the previous frame.
-	 *
-	 * Unchanged and in the same place under the same clip, the copy is exact. A subtree that
-	 * has only moved (scrolling) is copied too, with its quads shifted, when that gives what
-	 * drawing it again would: the move is a whole number of device pixels, and along each
-	 * axis either nothing was cut by the clip before and nothing would be now, or the
-	 * subtree did not move along that axis and the clip's edges on it are where they were.
+	 * @internal Copies the quads and OpenSlug vertices/indices of an unchanged subtree
+	 * from the previous frame, shifting positions in place when the control moved by
+	 * whole device pixels.
 	 */
 	replay(control) {
 		const rec = control._replay;
@@ -916,44 +1129,77 @@ export class WebGPURenderer extends Renderer {
 			else if (rec.by0 + sy < cy0 || rec.by1 + sy > cy1) return false;
 			moved = true;
 		}
-		const n = rec.end - rec.start, start = this.#count;
-		if (n > 0) {
-			this.#reserve(n);
+
+		const qn = rec.qEnd - rec.qStart, qStart = this.#quadCount;
+		if (qn > 0) {
+			this.#reserveQuad(qn);
 			const F = this.#cur.f32;
-			F.set(this.#prev.f32.subarray(rec.start * W, rec.end * W), start * W);
+			F.set(this.#prev.f32.subarray(rec.qStart * W, rec.qEnd * W), qStart * W);
 			if (sx !== 0 || sy !== 0) {
-				for (let i = start * W, end = (start + n) * W; i < end; i += W) {
+				for (let i = qStart * W, end = (qStart + qn) * W; i < end; i += W) {
 					F[i] += sx; F[i + 1] += sy; F[i + 2] += sx; F[i + 3] += sy;
 				}
 			}
-			const s = rec.segments;
-			for (let i = 0; i < s.length; i += 3) this.#append(s[i], s[i + 1], s[i + 2]);
 		}
+
+		const svn = rec.svEnd - rec.svStart, sin = rec.siEnd - rec.siStart;
+		const svStart = this.#slugVCount, siStart = this.#slugICount;
+		if (svn > 0 && sin > 0) {
+			this.#reserveSlug(svn, sin);
+			this.#slugCur.u8.set(this.#slugPrev.u8.subarray(rec.svStart * SLUG_VERTEX_STRIDE, rec.svEnd * SLUG_VERTEX_STRIDE), svStart * SLUG_VERTEX_STRIDE);
+			if (sx !== 0 || sy !== 0) {
+				const F = this.#slugCur.f32;
+				for (let w = svStart * SLUG_VERTEX_WORDS, end = (svStart + svn) * SLUG_VERTEX_WORDS; w < end; w += SLUG_VERTEX_WORDS) {
+					F[w] += sx;
+					F[w + 1] += sy;
+				}
+			}
+			const srcIdx = this.#slugPrev.idx, dstIdx = this.#slugCur.idx;
+			const deltaV = svStart - rec.svStart;
+			for (let i = 0; i < sin; i++) dstIdx[siStart + i] = srcIdx[rec.siStart + i] + deltaV;
+		}
+
+		const segs = rec.segments;
+		for (let i = 0; i < segs.length; i++) {
+			const seg = segs[i];
+			if (seg.kind === 'quad') {
+				this.#appendQuad(seg.bindGroup, seg.variant, seg.count);
+			} else {
+				// Keep LRU polyline textures alive while still referenced by replayed controls.
+				if (seg.source && typeof seg.source === 'object' && 'usedFrame' in seg.source) {
+					seg.source.usedFrame = this.#frame;
+				}
+				const sc = seg.scissor && (sx !== 0 || sy !== 0)
+					? [seg.scissor[0] + sx, seg.scissor[1] + sy, seg.scissor[2], seg.scissor[3]]
+					: seg.scissor;
+				this.#appendSlug(seg.source, seg.shaderFlags, sc, seg.vCount, seg.iCount);
+			}
+		}
+
 		if (moved) this.#shift(rec, dx, dy, sx, sy, true, control);
-		this.#relocate(rec, start - rec.start);
-		// As if it had been drawn here: its bounds and cuts count for the records around it.
+		this.#relocate(rec, qStart - rec.qStart, svStart - rec.svStart, siStart - rec.siStart);
 		if (rec.bx0 < this.#bx0) this.#bx0 = rec.bx0;
 		if (rec.by0 < this.#by0) this.#by0 = rec.by0;
 		if (rec.bx1 > this.#bx1) this.#bx1 = rec.bx1;
 		if (rec.by1 > this.#by1) this.#by1 = rec.by1;
 		if (rec.cut) this.#noteCut(rec.cut, rec.dx0, rec.dy0, rec.dx1, rec.dy1);
-		this.#replayed += n;
+		this.#primCount += rec.prims;
+		this.#replayed += rec.prims;
 		this.#recStack.at(-1)?.children.push(rec);
 		return true;
 	}
 
-	#relocate(rec, delta) {
-		rec.start += delta;
-		rec.end += delta;
+	#relocate(rec, qDelta, svDelta, siDelta) {
+		rec.qStart += qDelta;
+		rec.qEnd += qDelta;
+		rec.svStart += svDelta;
+		rec.svEnd += svDelta;
+		rec.siStart += siDelta;
+		rec.siEnd += siDelta;
 		rec.frame = this.#frame;
-		for (const child of rec.children) this.#relocate(child, delta);
+		for (const child of rec.children) this.#relocate(child, qDelta, svDelta, siDelta);
 	}
 
-	/**
-	 * Moves what a record remembers of where it was drawn. The record itself takes the
-	 * renderer's present state; those inside it move rigidly with it (along an axis on which
-	 * a record was cut, the move is zero).
-	 */
 	#shift(rec, dx, dy, sx, sy, top, control = null) {
 		if (top) {
 			this.#context(rec, control);
@@ -969,12 +1215,15 @@ export class WebGPURenderer extends Renderer {
 	// Renderer interface
 
 	begin() {
-		if (this.#resetPending) this.#resetAtlas();
-		const swap = this.#prev;
-		this.#prev = this.#cur;
-		this.#cur = swap;
+		if (this.#shapeCache.resetIfNeeded()) this.#generation++;
+		this.#shapeCache.beginFrame();
+		const qSwap = this.#prev; this.#prev = this.#cur; this.#cur = qSwap;
+		const sSwap = this.#slugPrev; this.#slugPrev = this.#slugCur; this.#slugCur = sSwap;
 		this.#frame++;
-		this.#count = 0;
+		this.#quadCount = 0;
+		this.#slugVCount = 0;
+		this.#slugICount = 0;
+		this.#primCount = 0;
 		this.#batches = [];
 		this.#batch = null;
 		this.#frameTargets.length = 0;
@@ -985,6 +1234,18 @@ export class WebGPURenderer extends Renderer {
 
 	#useLinear(format) {
 		return this.colorSpace === 'linear' || (this.colorSpace === 'auto' && /-srgb$/.test(format));
+	}
+
+	#resolveSlugTextures(source, shapeTextures) {
+		if (source === SHAPE_ATLAS) return shapeTextures;
+		if (source && typeof source === 'object') {
+			if ('kind' in source && source.kind === 'font') return this.#slug.uploadFont(source).gpu;
+			if ('album' in source) {
+				if (!source.gpu) source.gpu = this.#slug.createTextures(source.album.textures, 'gwen-slug-polyline');
+				return source.gpu;
+			}
+		}
+		return shapeTextures;
 	}
 
 	end() {
@@ -1000,11 +1261,13 @@ export class WebGPURenderer extends Renderer {
 			height = texture.height;
 			format = texture.format;
 		}
-		this.#setView(this.#mainView, width, height, this.#useLinear(format));
+		const mainLinear = this.#useLinear(format);
+		this.#setView(this.#mainView, width, height, mainLinear);
 
-		const bytes = this.#count * INSTANCE_BYTES;
-		if (bytes > 0) {
-			if (!this.#gpuBuffer || this.#gpuBuffer.size < bytes) {
+		// Upload non-Slug quad instances if any were emitted this frame.
+		const quadBytes = this.#quadCount * INSTANCE_BYTES;
+		if (quadBytes > 0) {
+			if (!this.#gpuBuffer || this.#gpuBuffer.size < quadBytes) {
 				this.#gpuBuffer?.destroy();
 				this.#gpuBuffer = device.createBuffer({
 					label: 'gwen-instances',
@@ -1012,64 +1275,156 @@ export class WebGPURenderer extends Renderer {
 					usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
 				});
 			}
-			device.queue.writeBuffer(this.#gpuBuffer, 0, this.#cur.f32.buffer, 0, bytes);
+			device.queue.writeBuffer(this.#gpuBuffer, 0, this.#cur.f32.buffer, 0, quadBytes);
 		}
 
-		this.#flushStages();
+		// Queue all OpenSlug batches across offscreen caches and main pass into OpenSlugRenderer.
+		const slug = this.#slug;
+		slug.beginFrame();
+		const hasSlug = this.#slugICount > 0;
+		const shapeTextures = hasSlug ? this.#shapeCache.ensureTextures(slug) : null;
+		const slugVerts = this.#slugCur.u8, slugIndices = this.#slugCur.idx;
+
+		const queuePassSlug = (batches, targetW, targetH) => {
+			if (!hasSlug || !batches.length) return;
+			const mvp = mat4Ortho(0, targetW, targetH, 0);
+			for (let i = 0; i < batches.length; i++) {
+				const b = batches[i];
+				if (b.kind !== 'slug') continue;
+				let scissor;
+				if (b.scissor) {
+					const sx0 = Math.max(0, Math.min(targetW, Math.floor(b.scissor[0])));
+					const sy0 = Math.max(0, Math.min(targetH, Math.floor(b.scissor[1])));
+					const sx1 = Math.max(sx0, Math.min(targetW, Math.ceil(b.scissor[0] + b.scissor[2])));
+					const sy1 = Math.max(sy0, Math.min(targetH, Math.ceil(b.scissor[1] + b.scissor[3])));
+					if (sx1 <= sx0 || sy1 <= sy0) { b.slugIdx = -1; continue; }
+					scissor = /** @type {const} */ ([sx0, sy0, sx1 - sx0, sy1 - sy0]);
+				}
+				const textures = this.#resolveSlugTextures(b.source, shapeTextures);
+				b.slugIdx = slug.drawSubMesh(
+					textures,
+					slugVerts,
+					b.firstV,
+					b.vCount,
+					slugIndices,
+					b.firstI,
+					b.iCount,
+					{
+						mvp,
+						viewportWidth: targetW,
+						viewportHeight: targetH,
+						shaderFlags: b.shaderFlags,
+						scissorRect: scissor,
+					},
+					b.firstV,
+					false,
+				);
+			}
+		};
+
+		for (const target of this.#frameTargets) queuePassSlug(target.batches, target.width, target.height);
+		queuePassSlug(this.#batches, width, height);
+		if (hasSlug) slug.flushFrame();
+
 		const encoder = out.encoder ?? device.createCommandEncoder({ label: 'gwen' });
 		const timer = !out.encoder && this.gpuTimer?.device === device ? this.gpuTimer : null;
-		let drawCalls = 0;
-		const run = (targetView, clearValue, targetFormat, viewBinding, batches) => {
+		let drawCalls = 0, slugDrawCalls = 0, slugFlagsMask = 0;
+
+		const run = (targetView, clearValue, targetFormat, targetLinear, targetW, targetH, viewBinding, batches) => {
 			const pass = encoder.beginRenderPass({
 				colorAttachments: [{ view: targetView, clearValue: clearValue ?? undefined, loadOp: clearValue ? 'clear' : 'load', storeOp: 'store' }],
 				timestampWrites: timer?.timestampWrites('gui'),
 			});
 			if (batches.length) {
-				pass.setBindGroup(0, viewBinding.bindGroup);
-				pass.setVertexBuffer(0, this.#gpuBuffer);
-				let variant = null;
-				for (const b of batches) {
-					if (b.variant !== variant) {
-						variant = b.variant;
-						pass.setPipeline(this.#pipeline(variant, targetFormat));
+				let mode = null, quadVariant = null;
+				for (let i = 0; i < batches.length; i++) {
+					const b = batches[i];
+					if (b.kind === 'quad') {
+						if (mode !== 'quad') {
+							pass.setBindGroup(0, viewBinding.bindGroup);
+							pass.setVertexBuffer(0, this.#gpuBuffer);
+							mode = 'quad';
+							quadVariant = null;
+						}
+						if (b.variant !== quadVariant) {
+							quadVariant = b.variant;
+							pass.setPipeline(this.#pipeline(quadVariant, targetFormat));
+						}
+						pass.setBindGroup(1, b.bindGroup);
+						pass.draw(4, b.count, 0, b.first);
+						drawCalls++;
+					} else if (b.slugIdx >= 0) {
+						// Coalesce consecutive OpenSlug batches into one renderRange() call.
+						const startIdx = b.slugIdx;
+						let endIdx = startIdx + 1;
+						slugFlagsMask |= b.shaderFlags;
+						while (i + 1 < batches.length && batches[i + 1].kind === 'slug') {
+							const next = batches[i + 1];
+							if (next.slugIdx < 0) { i++; continue; }
+							if (next.slugIdx !== endIdx) break;
+							slugFlagsMask |= next.shaderFlags;
+							endIdx++;
+							i++;
+						}
+						const s = slug.renderRange(pass, startIdx, endIdx, {
+							format: targetFormat,
+							linearVertexColor: targetLinear,
+							viewportWidth: targetW,
+							viewportHeight: targetH,
+						});
+						drawCalls += s.drawCalls;
+						slugDrawCalls += s.drawCalls;
+						mode = 'slug';
 					}
-					pass.setBindGroup(1, b.bindGroup);
-					pass.draw(4, b.count, 0, b.first);
 				}
-				drawCalls += batches.length;
 			}
 			pass.end();
 		};
 
-		// Offscreen caches first (innermost first), then the frame itself.
 		for (const target of this.#frameTargets) {
-			run(target.view, { r: 0, g: 0, b: 0, a: 0 }, CACHE_FORMAT, target.viewBinding, target.batches);
+			run(target.view, { r: 0, g: 0, b: 0, a: 0 }, CACHE_FORMAT, false, target.width, target.height, target.viewBinding, target.batches);
 			target.batches = [];
 		}
 		const clear = 'clearColor' in out ? out.clearColor : this.clearColor;
-		run(view, clear, format, this.#mainView, this.#batches);
+		run(view, clear, format, mainLinear, width, height, this.#mainView, this.#batches);
 		if (!out.encoder) {
 			timer?.resolve(encoder);
 			device.queue.submit([encoder.finish()]);
 			timer?.collect();
 		}
 		this.stats.gpuMs = this.gpuTimer ? this.gpuTimer.get('gui') : NaN;
-
-		this.stats.quads = this.#count;
+		this.stats.quads = this.#primCount;
 		this.stats.drawCalls = drawCalls;
 		this.stats.passes = this.#frameTargets.length + 1;
 		this.stats.replayed = this.#replayed;
+		this.stats.bytes = quadBytes + this.#slugVCount * SLUG_VERTEX_STRIDE + this.#slugICount * 4;
+		this.stats.slugVertices = this.#slugVCount;
+		this.stats.slugTriangles = Math.floor(this.#slugICount / 3);
+		this.stats.slugDrawCalls = slugDrawCalls;
+		this.stats.slugShaderFlags = slugFlagsMask;
 		this.#frameTargets.length = 0;
 	}
 
+	// ------------------------------------------------------------------------------------------
+	// OpenSlug shape & rectangle primitives
+
 	drawFilledRect(x, y, w, h) {
-		const c = this.color.rgba, r = this.#white;
-		this.#quad(r, x, y, w, h, r.u0, r.v0, r.u1, r.v1, c, c, c, c);
+		const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
+		const c = this.color.rgba;
+		this.#emitSolidRect(x0, y0, x1, y1, c, c, c, c);
 	}
 
 	drawGradientRect(x, y, w, h, c00, c10, c01, c11) {
+		const k00 = c00.rgba, k10 = c10.rgba, k01 = c01.rgba, k11 = c11.rgba;
+		// 1D vertical or horizontal linear gradients render natively through OpenSlug.
+		if ((k00 === k10 && k01 === k11) || (k00 === k01 && k10 === k11)) {
+			const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
+			this.#emitSolidRect(x0, y0, x1, y1, k00, k10, k01, k11);
+			return;
+		}
+		// True 4-corner bilinear gradients (e.g. HSV saturation/value box) evaluate bilinearly in fragment stage.
 		const r = this.#white;
-		this.#quad(r, x, y, w, h, r.u0, r.v0, r.u1, r.v1, c00.rgba, c10.rgba, c01.rgba, c11.rgba);
+		this.#quad(r, x, y, w, h, r.u0, r.v0, r.u1, r.v1, k00, k10, k01, k11);
 	}
 
 	drawTexturedRect(texture, x, y, w, h, u1 = 0, v1 = 0, u2 = 1, v2 = 1) {
@@ -1082,7 +1437,6 @@ export class WebGPURenderer extends Renderer {
 		let clamp = null;
 		const k = this.uvClamp;
 		if (k) {
-			// Keep bilinear filtering from reaching past the sprite: stay half a texel inside it.
 			const hu = r.texelU * 0.5, hv = r.texelV * 0.5;
 			clamp = [r.u0 + du * k[0] + hu, r.v0 + dv * k[1] + hv, r.u0 + du * k[2] - hu, r.v0 + dv * k[3] - hv];
 		}
@@ -1095,10 +1449,60 @@ export class WebGPURenderer extends Renderer {
 		if (dw <= 0 || dh <= 0) return;
 		const f = this.scale * this.pixelRatio;
 		const r = Math.max(0, Math.min(radius * f, dw / 2, dh / 2));
-		const top = fill ? fill.rgba : 0, bottom = fillBottom ? fillBottom.rgba : top;
 		const bw = border && borderWidth > 0 ? Math.max(1, Math.round(borderWidth * f)) : 0;
-		this.#emit(this.#white.bindGroup, MAIN, x0, y0, x1, y1, 0, 0, dw, dh, top, top, bottom, bottom,
-			dw / 2, dh / 2, dw / 2, dh / 2, r, bw, 0, KIND_BOX, bw ? border.rgba : 0);
+
+		if (r < 0.25 && bw === 0) {
+			if (!fill) return;
+			const top = fill.rgba, bottom = fillBottom ? fillBottom.rgba : top;
+			this.#emitSolidRect(x0, y0, x1, y1, top, top, bottom, bottom);
+			return;
+		}
+
+		if (fill && fill.a > 0) {
+			const opaqueBorder = bw > 0 && border.a === 255 && this.opacity >= 1;
+			// Under an opaque border, tuck the fill halfway under the border to avoid any inner AA seam.
+			const inset = bw > 0 ? (opaqueBorder ? bw * 0.5 : bw) : 0;
+			const fw = dw - inset * 2, fh = dh - inset * 2;
+			if (fw > 0 && fh > 0) {
+				const fr = Math.max(0, r - inset);
+				const topRgba = fill.rgba;
+				const botRgba = fillBottom ? fillBottom.rgba : topRgba;
+				if (fr < 0.25 && !bw) {
+					this.#emitSolidRect(x0 + inset, y0 + inset, x1 - inset, y1 - inset, topRgba, topRgba, botRgba, botRgba);
+				} else {
+					const { shape, scale, nh } = this.#shapeCache.roundedRect(fw, fh, fr);
+					const grad = botRgba !== topRgba
+						? { color2: rgbaToColorRGBA(this.opacity < 1 ? mulAlpha(botRgba, this.opacity) : botRgba), y0: 0, y1: nh }
+						: undefined;
+					this.#emitSlugShape(shape, { m00: scale, m01: 0, m10: 0, m11: scale, tx: x0 + inset, ty: y0 + inset }, topRgba, grad);
+				}
+			}
+		}
+
+		if (bw > 0 && border.a > 0) {
+			const { shape, scale } = this.#shapeCache.roundedRectRing(dw, dh, r, bw);
+			this.#emitSlugShape(shape, { m00: scale, m01: 0, m10: 0, m11: scale, tx: x0, ty: y0 }, border.rgba);
+		}
+	}
+
+	drawCircle(cx, cy, radius, fill, border = null, borderWidth = 0) {
+		const f = this.scale * this.pixelRatio;
+		const dcx = (cx + this.offsetX) * f, dcy = (cy + this.offsetY) * f, dr = radius * f;
+		if (dr <= 0) return;
+		const bw = border && borderWidth > 0 ? Math.max(1, borderWidth * f) : 0;
+
+		if (fill && fill.a > 0) {
+			const opaqueBorder = bw > 0 && border.a === 255 && this.opacity >= 1;
+			const fr = bw > 0 ? dr - (opaqueBorder ? bw * 0.5 : bw) : dr;
+			if (fr > 0) {
+				this.#emitSlugShape(this.#shapeCache.unitCircle, { m00: fr, m01: 0, m10: 0, m11: fr, tx: dcx, ty: dcy }, fill.rgba);
+			}
+		}
+
+		if (bw > 0 && border.a > 0) {
+			const shape = this.#shapeCache.circleRing(dr, bw);
+			this.#emitSlugShape(shape, { m00: dr, m01: 0, m10: 0, m11: dr, tx: dcx, ty: dcy }, border.rgba);
+		}
 	}
 
 	drawShadow(x, y, w, h, radius, blur, color) {
@@ -1109,20 +1513,90 @@ export class WebGPURenderer extends Renderer {
 		const x1 = Math.ceil(sx + sw + soft), y1 = Math.ceil(sy + sh + soft);
 		const c = color.rgba;
 		const r = Math.max(0, Math.min(radius * f, sw / 2, sh / 2));
-		this.#emit(this.#white.bindGroup, MAIN, x0, y0, x1, y1, 0, 0, x1 - x0, y1 - y0, c, c, c, c,
-			sx + sw / 2 - x0, sy + sh / 2 - y0, sw / 2, sh / 2, r, 0, soft, KIND_BOX, 0);
+		this.#emitQuad(this.#white.bindGroup, MAIN, x0, y0, x1, y1, 0, 0, x1 - x0, y1 - y0, c, c, c, c,
+			sx + sw / 2 - x0, sy + sh / 2 - y0, sw / 2, sh / 2, r, 0, soft, KIND_SHADOW);
 	}
 
 	drawLine(x0, y0, x1, y1, width, color) {
+		if (!color || color.a === 0) return;
 		const f = this.scale * this.pixelRatio;
 		const ax = (x0 + this.offsetX) * f, ay = (y0 + this.offsetY) * f;
 		const bx = (x1 + this.offsetX) * f, by = (y1 + this.offsetY) * f;
-		const hw = Math.max(width * f, 1) / 2;
-		const qx0 = Math.floor(Math.min(ax, bx) - hw - 1), qy0 = Math.floor(Math.min(ay, by) - hw - 1);
-		const qx1 = Math.ceil(Math.max(ax, bx) + hw + 1), qy1 = Math.ceil(Math.max(ay, by) + hw + 1);
-		const c = color.rgba;
-		this.#emit(this.#white.bindGroup, MAIN, qx0, qy0, qx1, qy1, 0, 0, qx1 - qx0, qy1 - qy0, c, c, c, c,
-			ax - qx0, ay - qy0, bx - qx0, by - qy0, hw, 0, 0, KIND_SEG, 0);
+		const hw = Math.max(width * f, 1) * 0.5;
+		const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy);
+		if (len < 1e-3) {
+			this.#emitSlugShape(this.#shapeCache.unitCircle, { m00: hw, m01: 0, m10: 0, m11: hw, tx: ax, ty: ay }, color.rgba);
+			return;
+		}
+		const ux = dx / len, uy = dy / len;
+		const { shape, scale } = this.#shapeCache.capsule(len, hw);
+		this.#emitSlugShape(shape, { m00: ux * scale, m01: -uy * scale, m10: uy * scale, m11: ux * scale, tx: ax, ty: ay }, color.rgba);
+	}
+
+	drawPolyline(points, width, color) {
+		if (!points || points.length < 4 || !color || color.a === 0) return;
+		if (points.length === 4) {
+			this.drawLine(points[0], points[1], points[2], points[3], width, color);
+			return;
+		}
+		const f = this.scale * this.pixelRatio;
+		const ox = this.offsetX, oy = this.offsetY;
+		const dw = Math.max(width * f, 1);
+		const dpts = new Array(points.length);
+		for (let i = 0; i < points.length; i += 2) {
+			dpts[i] = (points[i] + ox) * f;
+			dpts[i + 1] = (points[i + 1] + oy) * f;
+		}
+
+		// Short UI symbols (chevrons, checkmarks): cached normalized shape in shared UI atlas.
+		if (points.length <= 12) {
+			const { shape, minX, minY, scale } = this.#shapeCache.shortPolyline(dpts, dw);
+			this.#emitSlugShape(shape, { m00: scale, m01: 0, m10: 0, m11: scale, tx: minX, ty: minY }, color.rgba);
+			return;
+		}
+
+		// Longer polylines (plots, curve editors): OpenSlug direct-stroke (`SLUG_STROKE`) ribbons.
+		const c = this.opacity < 1 ? mulAlpha(color.rgba, this.opacity) : color.rgba;
+		if ((c >>> 24) === 0) return;
+		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
+		const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
+		if (cx1 <= cx0 || cy1 <= cy0) {
+			this.#noteCut(15, cx0, cy0, cx1, cy1);
+			return;
+		}
+
+		const { entry, album, minX, minY, maxX, maxY } = this.#shapeCache.longPolyline(dpts, dw, c, this.#slug);
+		const pad = dw * 0.5 + 1;
+		const bx0 = minX - pad, by0 = minY - pad, bx1 = maxX + pad, by1 = maxY + pad;
+		const cut = (bx0 < cx0 ? 1 : 0) | (by0 < cy0 ? 2 : 0) | (bx1 > cx1 ? 4 : 0) | (by1 > cy1 ? 8 : 0);
+		if (cut) {
+			this.#noteCut(cut, cx0, cy0, cx1, cy1);
+			if (bx1 <= cx0 || by1 <= cy0 || bx0 >= cx1 || by0 >= cy1) return;
+		}
+		const rx0 = Math.max(bx0, cx0), ry0 = Math.max(by0, cy0);
+		const rx1 = Math.min(bx1, cx1), ry1 = Math.min(by1, cy1);
+		if (rx0 < this.#bx0) this.#bx0 = rx0;
+		if (ry0 < this.#by0) this.#by0 = ry0;
+		if (rx1 > this.#bx1) this.#bx1 = rx1;
+		if (ry1 > this.#by1) this.#by1 = ry1;
+
+		const mesh = buildAlbumMesh(album, { x: minX, y: minY });
+		const scissor = cut ? [cx0, cy0, cx1 - cx0, cy1 - cy0] : null;
+		this.#appendSlugMesh(entry, mesh, this.slugSupersample ? ShaderFlags.Super : 0, scissor);
+		this.#primCount++;
+	}
+
+	drawArc(cx, cy, radius, a0, a1, width, color) {
+		if (!color || color.a === 0) return;
+		const f = this.scale * this.pixelRatio;
+		const dcx = (cx + this.offsetX) * f, dcy = (cy + this.offsetY) * f, dr = radius * f;
+		const sweep = Math.abs(a1 - a0);
+		if (dr <= 0 || sweep < 1e-5) return;
+		const dw = Math.max(width * f, 1);
+		const start = a0 <= a1 ? a0 : a1;
+		const shape = this.#shapeCache.circularArc(sweep, dw / dr);
+		const cos = Math.cos(start) * dr, sin = Math.sin(start) * dr;
+		this.#emitSlugShape(shape, { m00: cos, m01: -sin, m10: sin, m11: cos, tx: dcx, ty: dcy }, color.rgba);
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -1136,10 +1610,9 @@ export class WebGPURenderer extends Renderer {
 		const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
 		const c = this.color.rgba;
 		if (options.flipY) [v1, v2] = [v2, v1];
-		this.#emit(entry.bindGroup, entry.variant, x0, y0, x1, y1, u1, v1, u2, v2, c, c, c, c);
+		this.#emitQuad(entry.bindGroup, entry.variant, x0, y0, x1, y1, u1, v1, u2, v2, c, c, c, c);
 	}
 
-	/** Bind group showing one mip / layer of `texture` with `options`; cached per combination. */
 	#viewerEntry(texture, options) {
 		if (!texture || typeof texture.createView !== 'function' || !(texture.usage & GPUTextureUsage.TEXTURE_BINDING)) return null;
 		const fmt = texture.format;
@@ -1186,7 +1659,7 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	// ------------------------------------------------------------------------------------------
-	// textures
+	// raster textures
 
 	#textures = new Map();
 
@@ -1222,8 +1695,7 @@ export class WebGPURenderer extends Renderer {
 			ctx.drawImage(image, 0, 0);
 			texture.pixels = ctx.getImageData(0, 0, w, h);
 		}
-		if (texture.refs <= 0) return; // freed while loading
-		// The decoded image is kept so that the texture can be rebuilt (atlas reset, device loss).
+		if (texture.refs <= 0) return;
 		texture.source = image instanceof ImageBitmap ? image : await createImageBitmap(image);
 		if (atlas && w <= ATLAS_MAX_ITEM && h <= ATLAS_MAX_ITEM) {
 			texture.data = this.#atlasRegion(texture.source, w, h);
@@ -1246,288 +1718,250 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	// ------------------------------------------------------------------------------------------
-	// text
+	// OpenSlug text measurement and rendering (exclusive — zero Canvas2D glyph rasterisation)
 
-	#fonts = new Map();
-	#fontGeneration = 0;
-	#scratch = null;
-	#scratchCtx = null;
-
-	/** Forget every rasterised glyph, e.g. after a web font finished loading. */
-	clearFontCache() {
-		this.#fonts.clear();
-		this.#fontGeneration++;
-		this.#resetPending = true;
-	}
-
-	#fontData(font) {
-		const f = this.scale * this.pixelRatio;
+	#resolveFace(font) {
 		const cached = font.data;
-		if (cached && cached.owner === this && cached.generation === this.#fontGeneration && cached.f === f && cached.size === font.size && cached.bold === font.bold && cached.face === font.facename) {
-			return cached.fd;
+		if (cached && cached.owner === this && cached.generation === this.#fonts.generation && cached.bold === font.bold && cached.face === font.facename) {
+			return cached.slugFace;
 		}
-		const key = `${font.key}@${f}`;
-		let fd = this.#fonts.get(key);
-		if (!fd) {
-			const family = font.facename.includes(',') ? font.facename : `"${font.facename}", system-ui, sans-serif`;
-			const css = `${font.bold ? 'bold ' : ''}${font.size * f}px ${family}`;
-			const ctx = this.#context2d();
-			ctx.font = css;
-			const m = ctx.measureText('Mg');
-			fd = new FontData(css, Math.ceil(m.fontBoundingBoxAscent ?? font.size * f * 0.8), Math.ceil(m.fontBoundingBoxDescent ?? font.size * f * 0.25));
-			this.#fonts.set(key, fd);
+		const slugFace = this.#fonts.resolve(font);
+		if (slugFace) {
+			font.data = { owner: this, generation: this.#fonts.generation, bold: font.bold, face: font.facename, slugFace };
 		}
-		font.data = { owner: this, generation: this.#fontGeneration, f, size: font.size, bold: font.bold, face: font.facename, fd };
-		return fd;
+		return slugFace;
 	}
 
-	#context2d() {
-		if (!this.#scratchCtx) {
-			this.#scratch = new OffscreenCanvas(128, 128);
-			this.#scratchCtx = this.#scratch.getContext('2d');
-		}
-		return this.#scratchCtx;
-	}
-
-	/** Advance and bounds of a code point, with its bitmap for a whole-pixel position. */
-	#glyph(fd, codePoint) {
-		let g = codePoint < 128 ? fd.ascii[codePoint] : fd.glyphs.get(codePoint);
-		if (g) return g;
-		const ctx = this.#context2d();
-		ctx.font = fd.css;
-		if (codePoint === 10 || codePoint === 13) {
-			g = { advance: 0, region: null, left: 0, w: 0, h: 0, cp: codePoint, bins: null };
-		} else if (codePoint === 9) {
-			g = { advance: ctx.measureText(' ').width * 4, region: null, left: 0, w: 0, h: 0, cp: codePoint, bins: null };
-		} else {
-			const ch = String.fromCodePoint(codePoint);
-			const m = ctx.measureText(ch);
-			const left = Math.ceil(Math.max(0, m.actualBoundingBoxLeft)) + 1;
-			// One extra pixel on the right leaves room for the subpixel shift.
-			const right = Math.ceil(Math.max(0, m.actualBoundingBoxRight)) + 2;
-			const w = left + right, h = fd.height + 2;
-			const blank = m.actualBoundingBoxRight + m.actualBoundingBoxLeft <= 0;
-			g = { advance: m.width, region: blank ? null : this.#rasterise(fd, ch, left, w, h), left, w, h, cp: codePoint, bins: null };
-			if (w > fd.reach) fd.reach = w;
-		}
-		if (codePoint < 128) fd.ascii[codePoint] = g; else fd.glyphs.set(codePoint, g);
-		return g;
-	}
-
-	/** The glyph's bitmap drawn `bin`/3 of a pixel to the right, made when first needed. */
-	#glyphBin(fd, g, bin) {
-		const bins = (g.bins ??= [g, null, null]);
-		return (bins[bin] ??= { region: this.#rasterise(fd, String.fromCodePoint(g.cp), g.left + bin / SUBPIXEL_BINS, g.w, g.h) });
-	}
-
-	/** Kerning between two code points, from how the browser lays out the pair. */
-	#kern(fd, a, b) {
-		const ascii = a < 128 && b < 128, key = ascii ? a * 128 + b : a * 0x110000 + b;
-		let k = ascii ? fd.asciiKerning[key] : fd.kerning.get(key);
-		if (k === k && k !== undefined) return k;
-		const ctx = this.#context2d();
-		ctx.font = fd.css;
-		const pair = String.fromCodePoint(a) + String.fromCodePoint(b);
-		k = ctx.measureText(pair).width - this.#glyph(fd, a).advance - this.#glyph(fd, b).advance;
-		if (Math.abs(k) < 0.01) k = 0;
-		if (ascii) fd.asciiKerning[key] = k; else fd.kerning.set(key, k);
-		return k;
-	}
-
-	/** Draws `text` in white into the atlas, to be uploaded with whatever else is new this frame. */
-	#rasterise(fd, text, left, w, h) {
-		if (w > ATLAS_SIZE - 2) w = ATLAS_SIZE - 2;
-		const [page, spot] = this.#allocSpot(w, h);
-		const stage = this.#stageFor(page, spot), ctx = stage.ctx, y = spot.y - stage.y;
-		if (stage.font !== fd.css) ctx.font = stage.font = fd.css;
-		// Kept to its own box: its neighbours on the shelf are a pixel away.
-		ctx.save();
-		ctx.beginPath();
-		ctx.rect(spot.x, y, w, h);
-		ctx.clip();
-		ctx.fillText(text, spot.x + left, y + 1 + fd.ascent);
-		ctx.restore();
-		if (spot.x < stage.x0) stage.x0 = spot.x;
-		if (spot.x + w > stage.x1) stage.x1 = spot.x + w;
-		const size = page.size;
-		return new Region(page.bindGroup, spot.x / size, spot.y / size, (spot.x + w) / size, (spot.y + h) / size, 1 / size, 1 / size);
-	}
-
-	/** A whole string shaped by the browser's text engine, cached per font. */
-	#run(fd, text) {
-		let run = fd.runs.get(text);
-		if (run) return run;
-		const ctx = this.#context2d();
-		ctx.font = fd.css;
-		const m = ctx.measureText(text);
-		const left = Math.ceil(Math.max(0, m.actualBoundingBoxLeft)) + 1;
-		const w = left + Math.ceil(Math.max(m.width, m.actualBoundingBoxRight)) + 1, h = fd.height + 2;
-		if (fd.runs.size >= MAX_RUNS_PER_FONT) this.#resetPending = true;
-		run = { advance: m.width, left, w, h, region: this.#rasterise(fd, text, left, w, h) };
-		fd.runs.set(text, run);
-		return run;
-	}
-
-	/**
-	 * `text` laid out in `fd`: its glyphs and the kerned pen position of each, in device
-	 * pixels from the start. Laid out once and kept, since the same strings are measured and
-	 * drawn frame after frame; and with the positions at hand, drawing can go straight to the
-	 * glyphs inside the clip rectangle instead of walking the string to find them.
-	 * Scripts that need shaping are not laid out glyph by glyph: for those `run` is set.
-	 */
-	#shape(fd, text, full = true) {
-		let shape = fd.shapes.get(text);
-		if (shape && (!full || shape.glyphs || shape.run)) return shape;
-		shape = fd.oldShapes.get(text);
-		if (!shape || (full && !shape.glyphs && !shape.run)) {
-			shape = COMPLEX.test(text) ? { run: true, advance: this.#run(fd, text).advance }
-				: full ? this.#layout(fd, text)
-				// Measuring wants the width and nothing else: the positions are worked out if the text is ever drawn.
-				: { run: false, count: 0, glyphs: null, pens: null, index: null, advance: this.#width(fd, text) };
-		}
-		if (fd.shapes.size >= SHAPE_CACHE_ENTRIES || fd.shapeChars > SHAPE_CACHE_CHARS) {
-			fd.oldShapes = fd.shapes;
-			fd.shapes = new Map();
-			fd.shapeChars = 0;
-		}
-		fd.shapes.set(text, shape);
-		fd.shapeChars += text.length;
-		return shape;
-	}
-
-	#layout(fd, text) {
-		const n = text.length, glyphs = new Array(n), pens = new Float32Array(n);
-		const index = n < 65536 ? new Uint16Array(n) : new Uint32Array(n);
-		let count = 0, pen = 0, prev = -1;
-		for (let i = 0; i < n; i++) {
-			const cp = text.codePointAt(i);
-			const g = this.#glyph(fd, cp);
-			if (prev >= 0) pen += this.#kern(fd, prev, cp);
-			glyphs[count] = g;
-			pens[count] = pen;
-			index[count++] = i;
-			pen += g.advance;
-			prev = cp;
-			if (cp > 0xffff) i++;
-		}
-		glyphs.length = count;
-		return { run: false, count, glyphs, pens, index, advance: pen };
-	}
-
-	/** The kerned width of `text`, in device pixels. */
-	#width(fd, text) {
-		let pen = 0, prev = -1;
-		for (let i = 0, n = text.length; i < n; i++) {
-			const cp = text.codePointAt(i);
-			if (prev >= 0) pen += this.#kern(fd, prev, cp);
-			pen += this.#glyph(fd, cp).advance;
-			prev = cp;
-			if (cp > 0xffff) i++;
-		}
-		return pen;
+	#textShaderFlags(baseFlags, font, face) {
+		// GWEN text always uses OpenSlug adaptive supersampling (ShaderFlags.Super).
+		let flags = baseFlags | ShaderFlags.Super;
+		const wantWeight = !!font.opticalWeight
+			|| this.slugWeight === true
+			|| (this.slugWeight === 'auto' && this.#useLinear(this.output?.format ?? this.format))
+			|| (font.bold && (face.font.metrics.weightClass ?? 400) < 600);
+		if (wantWeight) flags |= ShaderFlags.Weight;
+		return flags & 0xff;
 	}
 
 	measureText(font, text) {
-		const fd = this.#fontData(font), f = this.scale * this.pixelRatio;
-		const width = text ? this.#shape(fd, text, false).advance : 0;
-		return new Point(Math.ceil(width / f) + (text.length ? 1 : 0), Math.ceil(fd.height / f));
+		const face = this.#resolveFace(font);
+		const f = this.scale * this.pixelRatio;
+		const fontSizePx = font.size * f;
+		if (!face) {
+			return new Point(Math.ceil(text.length * font.size * 0.55) + (text.length ? 1 : 0), Math.ceil(font.size * 1.25));
+		}
+		const ascentPx = Math.ceil(face.ascentEm * fontSizePx);
+		const descentPx = Math.ceil(face.descentEm * fontSizePx);
+		const widthPx = text ? face.shape(text, this.#fonts.fallbacks, false).advanceEm * fontSizePx : 0;
+		return new Point(Math.ceil(widthPx / f) + (text.length ? 1 : 0), Math.ceil((ascentPx + descentPx) / f));
 	}
 
 	textOffsets(font, text) {
-		const fd = this.#fontData(font), f = this.scale * this.pixelRatio;
 		const out = new Float32Array(text.length + 1);
 		if (!text) return out;
-		const shape = this.#shape(fd, text);
-		if (shape.run) {
-			// Shaped text has no per-character advances; measure prefixes instead.
-			const ctx = this.#context2d();
-			ctx.font = fd.css;
-			for (let i = 1; i <= text.length; i++) out[i] = ctx.measureText(text.slice(0, i)).width / f;
+		const face = this.#resolveFace(font);
+		if (!face) {
+			const adv = font.size * 0.55;
+			for (let i = 1; i <= text.length; i++) out[i] = i * adv;
 			return out;
 		}
-		const { glyphs, pens, index, count } = shape;
+		const shape = face.shape(text, this.#fonts.fallbacks, true);
+		const s = font.size;
+		if (shape.complex) {
+			for (let i = 1; i <= text.length; i++) {
+				out[i] = face.measureComplexEm(text.slice(0, i), this.#fonts.fallbacks) * s;
+			}
+			return out;
+		}
+		const { pensEm, advEm, index, isSurrogate, count } = shape;
 		for (let k = 0; k < count; k++) {
-			const i = index[k], end = (pens[k] + glyphs[k].advance) / f;
+			const i = index[k], end = (pensEm[k] + advEm[k]) * s;
 			out[i + 1] = end;
-			if (glyphs[k].cp > 0xffff) out[i + 2] = end;
+			if (isSurrogate[k]) out[i + 2] = end;
 		}
 		return out;
 	}
 
 	renderText(font, x, y, text) {
 		if (!text) return;
-		const fd = this.#fontData(font), f = this.scale * this.pixelRatio;
-		const px = (x + this.offsetX) * f, py = Math.round((y + this.offsetY) * f) - 1, h = fd.height + 2;
+		const face = this.#resolveFace(font);
+		if (!face) return;
+
+		const f = this.scale * this.pixelRatio;
+		const fontSizePx = font.size * f;
+		const ascentPx = Math.ceil(face.ascentEm * fontSizePx);
+		const descentPx = Math.ceil(face.descentEm * fontSizePx);
+		const h = ascentPx + descentPx;
+		const px = (x + this.offsetX) * f;
+		const py = Math.round((y + this.offsetY) * f);
+		const baselineY = py + ascentPx;
+
 		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
 		const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
-		// Above or below the clip: nothing of it shows.
 		if (py >= cy1 || py + h <= cy0 || cx1 <= cx0) {
 			this.#noteCut((py + h <= cy0 ? 2 : 0) | (py >= cy1 ? 8 : 0) | (cx1 <= cx0 ? 5 : 0), cx0, cy0, cx1, cy1);
 			return;
 		}
-		const shape = this.#shape(fd, text), c = this.color.rgba;
-		if (shape.run) {
-			const run = this.#run(fd, text), r = run.region, rx = Math.round(px) - run.left;
-			this.#emit(r.bindGroup, MAIN, rx, py, rx + run.w, py + run.h, r.u0, r.v0, r.u1, r.v1, c, c, c, c);
+
+		const c = this.opacity < 1 ? mulAlpha(this.color.rgba, this.opacity) : this.color.rgba;
+		if ((c >>> 24) === 0) return;
+
+		const shape = face.shape(text, this.#fonts.fallbacks, true);
+		if (shape.complex) {
+			const clipBox = { minX: cx0, minY: cy0, maxX: cx1, maxY: cy1 };
+			const laid = layoutText(face.font, text, {
+				fontSize: fontSizePx,
+				yDown: true,
+				richText: false,
+				originX: px,
+				originY: baselineY,
+				color: rgbaToColorRGBA(c),
+				fallbackFonts: this.#fonts.fallbacks.map(fb => fb.font),
+				clipBox,
+			});
+			const b = laid.bounds;
+			if (b.minX < cx0 || b.minY < cy0 || b.maxX > cx1 || b.maxY > cy1) {
+				this.#noteCut((b.minX < cx0 ? 1 : 0) | (b.minY < cy0 ? 2 : 0) | (b.maxX > cx1 ? 4 : 0) | (b.maxY > cy1 ? 8 : 0), cx0, cy0, cx1, cy1);
+			}
+			for (let i = 0; i < laid.batches.length; i++) {
+				const batch = laid.batches[i];
+				const bFace = this.#fonts.wrap(batch.font);
+				this.#appendSlugMesh(batch.font, batch.mesh, this.#textShaderFlags(0, font, bFace), null);
+			}
+			const rx0 = Math.max(b.minX, cx0), ry0 = Math.max(b.minY, cy0);
+			const rx1 = Math.min(b.maxX, cx1), ry1 = Math.min(b.maxY, cy1);
+			if (rx1 > rx0 && ry1 > ry0) {
+				if (rx0 < this.#bx0) this.#bx0 = rx0;
+				if (ry0 < this.#by0) this.#by0 = ry0;
+				if (rx1 > this.#bx1) this.#bx1 = rx1;
+				if (ry1 > this.#by1) this.#by1 = ry1;
+			}
+			this.#primCount += Math.max(1, laid.glyphCount);
 			return;
 		}
-		// Only the glyphs that can reach into the clip are looked at: found by their pen
-		// positions, which rise along the string (kerning aside, which `reach` allows for).
-		const { glyphs, pens, count } = shape, reach = fd.reach + h;
+
+		// Binary-search only the glyphs that can intersect [cx0, cx1].
+		const { faces, gids, pensEm, count } = shape;
+		const reachPx = face.reachEm * fontSizePx;
 		let first = 0, last = count;
-		if (px + reach < cx0) {
-			const limit = cx0 - px - reach;
+		if (px + reachPx < cx0) {
+			const limitEm = (cx0 - px - reachPx) / fontSizePx;
 			for (let lo = 0, hi = count; ; ) {
 				if (lo >= hi) { first = lo; break; }
 				const mid = (lo + hi) >> 1;
-				if (pens[mid] < limit) lo = mid + 1; else hi = mid;
+				if (pensEm[mid] < limitEm) lo = mid + 1; else hi = mid;
 			}
 		}
-		if (px + shape.advance - reach > cx1) {
-			const limit = cx1 - px + reach;
+		if (px + shape.advanceEm * fontSizePx - reachPx > cx1) {
+			const limitEm = (cx1 - px + reachPx) / fontSizePx;
 			for (let lo = first, hi = count; ; ) {
 				if (lo >= hi) { last = lo; break; }
 				const mid = (lo + hi) >> 1;
-				if (pens[mid] <= limit) lo = mid + 1; else hi = mid;
+				if (pensEm[mid] <= limitEm) lo = mid + 1; else hi = mid;
 			}
 		}
 		if (first > 0 || last < count) this.#noteCut((first > 0 ? 1 : 0) | (last < count ? 4 : 0), cx0, cy0, cx1, cy1);
 		if (last <= first) return;
 
-		const o = this.opacity, cc = o < 1 ? mulAlpha(c, o) : c;
-		const whole = py >= cy0 && py + h <= cy1, y1 = py + h;
-		for (let i = first; i < last; i++) {
-			const g = glyphs[i];
-			if (!g.region) continue;
-			// Position to a third of a pixel: whole pixels plus one of three pre-shifted bitmaps.
-			const gx = px + pens[i];
-			let ix = Math.floor(gx), bin = Math.round((gx - ix) * SUBPIXEL_BINS);
-			if (bin === SUBPIXEL_BINS) { ix++; bin = 0; }
-			const r = (bin ? g.bins?.[bin] ?? this.#glyphBin(fd, g, bin) : g).region;
-			const x0 = ix - g.left, x1 = x0 + g.w;
-			if (!whole || x0 < cx0 || x1 > cx1) {
-				this.#emit(r.bindGroup, MAIN, x0, py, x1, y1, r.u0, r.v0, r.u1, r.v1, c, c, c, c);
-				continue;
+		const invS = 1 / fontSizePx;
+		const invNegS = -invS;
+		let clipBox = null;
+		let colorObj = null;
+
+		const emitOne = (gFace, gid, gx, rgba, isColorLayer) => {
+			const info = gFace.glyphInfo(gid);
+			if (!info) return;
+			const ox0 = gx + info.minX * fontSizePx;
+			const ox1 = gx + info.maxX * fontSizePx;
+			const oy0 = baselineY - info.maxY * fontSizePx;
+			const oy1 = baselineY - info.minY * fontSizePx;
+
+			const cut = (ox0 < cx0 ? 1 : 0) | (oy0 < cy0 ? 2 : 0) | (ox1 > cx1 ? 4 : 0) | (oy1 > cy1 ? 8 : 0);
+			if (cut) {
+				this.#noteCut(cut, cx0, cy0, cx1, cy1);
+				if (ox1 <= cx0 || oy1 <= cy0 || ox0 >= cx1 || oy0 >= cy1) return;
+				clipBox ??= { minX: cx0, minY: cy0, maxX: cx1, maxY: cy1 };
+				const mb = this.#meshBuilder;
+				mb.reset();
+				const col = isColorLayer ? rgbaToColorRGBA(rgba) : (colorObj ??= rgbaToColorRGBA(c));
+				mb.addShape(info.glyph, { m00: fontSizePx, m01: 0, m10: 0, m11: -fontSizePx, tx: gx, ty: baselineY }, col, undefined, clipBox);
+				const mesh = mb.build();
+				this.#appendSlugMesh(gFace.font, mesh, this.#textShaderFlags(0, font, gFace), null);
+				const rx0 = Math.max(ox0, cx0), ry0 = Math.max(oy0, cy0);
+				const rx1 = Math.min(ox1, cx1), ry1 = Math.min(oy1, cy1);
+				if (rx0 < this.#bx0) this.#bx0 = rx0;
+				if (ry0 < this.#by0) this.#by0 = ry0;
+				if (rx1 > this.#bx1) this.#bx1 = rx1;
+				if (ry1 > this.#by1) this.#by1 = ry1;
+				this.#primCount++;
+				return;
 			}
-			// Inside the clip, as nearly every glyph is: written out without the general case's tests.
-			if (this.#count >= this.#cur.capacity) this.#reserve(1);
-			const k = this.#count * W, F = this.#cur.f32, U = this.#cur.u32;
-			F[k] = x0; F[k + 1] = py; F[k + 2] = x1; F[k + 3] = y1;
-			F[k + 4] = r.u0; F[k + 5] = r.v0; F[k + 6] = r.u1; F[k + 7] = r.v1;
-			U[k + 8] = cc; U[k + 9] = cc; U[k + 10] = cc; U[k + 11] = cc;
-			F[k + 12] = 0; F[k + 13] = 0; F[k + 14] = 1; F[k + 15] = 1;
-			F[k + 16] = 0; F[k + 17] = 0; F[k + 18] = 0; F[k + 19] = 0;
-			U[k + 20] = KIND_TEX; U[k + 21] = 0; U[k + 22] = 0; U[k + 23] = 0;
-			const batch = this.#batch;
-			if (batch && batch.bindGroup === r.bindGroup && batch.variant === MAIN) batch.count++;
-			else this.#batches.push((this.#batch = { bindGroup: r.bindGroup, variant: MAIN, first: this.#count, count: 1 }));
-			this.#count++;
-			if (x0 < this.#bx0) this.#bx0 = x0;
-			if (x1 > this.#bx1) this.#bx1 = x1;
-		}
-		if (whole) {
-			if (py < this.#by0) this.#by0 = py;
-			if (y1 > this.#by1) this.#by1 = y1;
+
+			// Fast path: unclipped glyph written straight into `#slugCur` using precomputed Y-down miter normals.
+			const nVerts = info.nVerts, tri = info.tri, iCount = tri.length;
+			this.#reserveSlug(nVerts, iCount);
+			const baseV = this.#slugVCount, baseI = this.#slugICount;
+			const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
+			const emPts = info.emPts, norms = info.normals;
+			const emOrigX = info.emOrigX, emOrigY = info.emOrigY;
+			const bScaleX = info.bScaleX, bScaleY = info.bScaleY, bOffX = info.bOffX, bOffY = info.bOffY;
+			const glyphLoc = info.glyphLoc, bandMaxFlags = info.bandMaxFlags;
+			const colU32 = rgba >>> 0;
+
+			for (let v = 0; v < nVerts; v++) {
+				const ex = emPts[v * 2], ey = emPts[v * 2 + 1];
+				const w = (baseV + v) * SLUG_VERTEX_WORDS;
+				F[w] = gx + fontSizePx * ex;
+				F[w + 1] = baselineY - fontSizePx * ey;
+				F[w + 2] = norms[v * 2];
+				F[w + 3] = norms[v * 2 + 1];
+				F[w + 4] = ex - emOrigX;
+				F[w + 5] = ey - emOrigY;
+				U[w + 6] = glyphLoc;
+				U[w + 7] = bandMaxFlags;
+				F[w + 8] = invS;
+				F[w + 9] = 0;
+				F[w + 10] = 0;
+				F[w + 11] = invNegS;
+				F[w + 12] = bScaleX;
+				F[w + 13] = bScaleY;
+				F[w + 14] = bOffX;
+				F[w + 15] = bOffY;
+				U[w + 16] = colU32;
+			}
+			for (let k = 0; k < iCount; k++) I[baseI + k] = baseV + tri[k];
+
+			let gFlags = 0;
+			if (info.shaderFlags & GlyphShaderFlags.Linear) gFlags |= ShaderFlags.Linear;
+			if (info.shaderFlags & GlyphShaderFlags.EvenOdd) gFlags |= ShaderFlags.EvenOdd;
+			if (info.shaderFlags >>> GlyphShaderFlags.GradientShift) gFlags |= ShaderFlags.Gradient;
+			if (info.glyph.isMulticolor) gFlags |= ShaderFlags.Multicolor;
+			this.#appendSlug(gFace.font, this.#textShaderFlags(gFlags, font, gFace), null, nVerts, iCount);
+
+			if (ox0 < this.#bx0) this.#bx0 = ox0;
+			if (ox1 > this.#bx1) this.#bx1 = ox1;
+			if (oy0 < this.#by0) this.#by0 = oy0;
+			if (oy1 > this.#by1) this.#by1 = oy1;
+			this.#primCount++;
+		};
+
+		const alphaScale = (c >>> 24) / 255;
+		for (let i = first; i < last; i++) {
+			const gid = gids[i];
+			if (gid < 0) continue;
+			const gFace = faces[i];
+			const gx = px + pensEm[i] * fontSizePx;
+			const layers = gFace.colorLayers(gid);
+			if (layers) {
+				for (let l = 0; l < layers.length; l++) {
+					const layer = layers[l], lc = layer.color;
+					const lr = Math.round(lc.r * 255), lg = Math.round(lc.g * 255), lb = Math.round(lc.b * 255), la = Math.round(lc.a * alphaScale * 255);
+					const lRgba = ((la << 24) | (lb << 16) | (lg << 8) | lr) >>> 0;
+					emitOne(gFace, layer.glyphIndex, gx, lRgba, true);
+				}
+			} else {
+				emitOne(gFace, gid, gx, c, false);
+			}
 		}
 	}
 
@@ -1538,7 +1972,6 @@ export class WebGPURenderer extends Renderer {
 	#frameTargets = [];
 	#targetStack = [];
 
-	/** True if the cached image of `control` is current. */
 	cacheValid(control) {
 		const target = this.#caches.get(control);
 		if (!target) return false;
@@ -1546,7 +1979,6 @@ export class WebGPURenderer extends Renderer {
 		return control._paintStamp <= target.stamp && State.forced <= target.stamp && target.width === Math.max(1, Math.ceil(control.width * f)) && target.height === Math.max(1, Math.ceil(control.height * f));
 	}
 
-	/** Redirects drawing into the cache of `control`, with the control's top-left at the origin. */
 	beginCache(control) {
 		const f = this.scale * this.pixelRatio;
 		const w = Math.max(1, Math.ceil(control.width * f)), h = Math.max(1, Math.ceil(control.height * f));
@@ -1557,7 +1989,6 @@ export class WebGPURenderer extends Renderer {
 			this.#caches.set(control, target);
 		}
 		target.stamp = State.paintStamp;
-		// Records in progress now contain instances of another pass: they cannot be replayed.
 		for (const rec of this.#recStack) rec.valid = false;
 		this.#targetStack.push({ ox: this.offsetX, oy: this.offsetY, batches: this.#batches, batch: this.#batch, target });
 		this.pushClip();
@@ -1580,7 +2011,6 @@ export class WebGPURenderer extends Renderer {
 
 	hasCache(control) { return this.#caches.has(control); }
 
-	/** Draws the cached image of `control` at the current render offset. */
 	drawCache(control) {
 		const target = this.#caches.get(control);
 		if (!target) return;
@@ -1611,24 +2041,13 @@ export class WebGPURenderer extends Renderer {
 		this.#ownTextures.clear();
 		this.#textures.clear();
 		for (const page of this.#pages) page.texture.destroy();
+		this.#shapeCache.destroy();
+		this.#slug?.destroy();
 		this.#gpuBuffer?.destroy();
 		this.#mainView.buffer.destroy();
-		// A device handed in from outside (three.js's, say) is its owner's to destroy.
 		if (this.#deviceOptions) this.device.destroy();
 	}
 }
-
-/**
- * Scripts whose glyphs depend on their neighbours (joining, reordering,
- * combining marks, emoji modifiers) and therefore cannot be drawn one code
- * point at a time.
- */
-const COMPLEX = new RegExp('[' +
-	'\\u0300-\\u036f\\u1ab0-\\u1aff\\u1dc0-\\u1dff\\u20d0-\\u20ff\\ufe20-\\ufe2f' + // combining marks
-	'\\u0590-\\u08ff\\ufb1d-\\ufdff\\ufe70-\\ufeff' + // Hebrew, Arabic and their presentation forms
-	'\\u0900-\\u0dff\\u0e00-\\u0eff\\u1000-\\u109f\\u1780-\\u17ff' + // Indic scripts, Thai, Lao, Myanmar, Khmer
-	'\\u200c-\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufe00-\\ufe0f' + // joiners, direction marks, variation selectors
-	']|\\ud83c[\\udde6-\\uddff\\udffb-\\udfff]|\\udb40[\\udc20-\\udc7f]'); // flags, skin tones, tag sequences
 
 /** Bilinear interpolation of four packed RGBA colours. */
 function bilerp(c00, c10, c01, c11, tx, ty) {
@@ -1647,7 +2066,6 @@ async function fetchImage(url) {
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		return await createImageBitmap(await response.blob());
 	} catch (error) {
-		// fetch() refuses file: URLs; an <img> can still decode them.
 		if (typeof Image === 'undefined') throw error;
 		const img = new Image();
 		img.crossOrigin = 'anonymous';

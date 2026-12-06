@@ -1,11 +1,11 @@
 # GWEN for WebGPU
 
 Garry Newman's GWEN GUI toolkit, rewritten from scratch as object-oriented
-ES-module JavaScript with a batched WebGPU renderer, and extended into a
-toolkit for real-time graphics tools: virtualised grids, trees and logs, a
-tweak panel, graph and curve editors, a GPU texture viewer, themes, and an
-overlay that draws into a three.js frame. No build step and no runtime
-dependencies.
+ES-module JavaScript with a batched WebGPU renderer powered by
+[OpenSlug](https://github.com/Nowayz/OpenSlug) for GPU vector font glyphs and
+shapes, and extended into a toolkit for real-time graphics tools: virtualised
+grids, trees and logs, a tweak panel, graph and curve editors, a GPU texture
+viewer, themes, and an overlay that draws into a three.js frame. No build step.
 
 ## Screenshots
 
@@ -24,8 +24,8 @@ dependencies.
 
 ![Virtualized tree with expandable groups in the textured GWEN skin](docs/screenshots/textured-tree-view.png)
 
-These are pages of the controls demo rendered through WebGPU with the renderer's own text
-(`?text=gpu`); on screen the demo draws most text with the browser, over the canvas.
+These are pages of the controls demo rendered directly through WebGPU with OpenSlug
+vector font glyphs and vector shapes.
 
 ## Quick start
 
@@ -40,7 +40,7 @@ new DomHost(element, canvas);                                 // sizing, input, 
 new Button(canvas).set({ text: 'Hello', dock: Pos.Top }).onPress.add(() => console.log('pressed'));
 ```
 
-Run the demos by serving this folder (`npm install` first, for three.js, then
+Run the demos by serving this folder (`npm install` first, for `openslug` and `three`, then
 `python3 -m http.server`) and opening the [controls demo](demo/index.html) (every control, with
 skin and theme switching), the [gallery](demo/gallery.html) (the newer controls on one page that
 wraps to the window; add `?skin=light`) or the [three.js overlay demo](demo/three.html).
@@ -108,34 +108,52 @@ library itself never imports three.js.
 
 ## Rendering
 
-Every primitive is one 96-byte instanced quad. Flat fills, glyphs, the skin
-sheet and small images share one atlas, and clipping happens on the CPU, so a
-frame is normally a single draw call. The fragment shader also evaluates
-signed distance fields, so rounded boxes, borders, soft shadows, circles,
-arcs and lines are anti-aliased at any scale and still batch with everything
-else. Quads snap to device pixels edge by edge.
+All typography and applicable vector geometry render exclusively through
+[OpenSlug](https://github.com/Nowayz/OpenSlug) (`OpenSlugRenderer`): font glyphs,
+rounded rectangles and borders, circles and rings, lines, polylines (chevrons,
+checkmarks, plots, curve editors), circular arcs, flat filled rectangles, and
+1D linear gradients are evaluated directly from GPU quadratic Bézier curve/band
+textures and direct-stroke ribbons (`SLUG_STROKE`) — resolution-independent at
+any UI scale or display pixel ratio, with zero Canvas2D glyph rasterisation and
+no DOM text overlay.
+
+Non-applicable raster operations — bitmap sprites and images (`drawTexturedRect`,
+`TexturedSkin`, `ImagePanel`), cached offscreen control textures (`drawCache`),
+soft multi-pixel blurred drop shadows (`drawShadow`), 4-corner bilinear gradients
+(the HSV saturation/value box), and GPU texture previews (`drawTextureView`) —
+share a minimal instanced quad pipeline interleaved in painter's order with
+OpenSlug batches.
 
 - **Replay.** A control whose subtree has not changed since the last frame
-  has its instances copied from the previous frame instead of being generated
-  again, also when it has moved by whole pixels under the same clip: a scrolled
-  list is a copy of what was there plus the rows that came into view. Over a
-  live 3D scene the GUI is redrawn every frame, and most of it is a memory
-  copy. Layout visits only what was invalidated and the path to it; an idle
-  standalone GUI does no work at all.
-- **Text.** Glyphs are rasterised at native resolution at three subpixel
-  offsets and placed with the font's kerning. A string is laid out once and
-  kept, and only the glyphs inside the clip rectangle are drawn, so a line of
-  20,000 characters costs what shows of it. Scripts that need shaping are
-  drawn as whole runs. The grid, tree and graphics-tool demos use native
-  browser text on screen, with atlas text for popups and offscreen rendering.
-  Add `?text=gpu` to the controls demo URL to compare.
+  has both its quad instances and OpenSlug vertices/indices copied from the
+  previous frame instead of being generated again, also when it has moved by
+  whole pixels under the same clip: a scrolled list is a copy of what was there
+  plus the rows that came into view. Over a live 3D scene the GUI is redrawn
+  every frame, and most of it is a memory copy. Layout visits only what was
+  invalidated and the path to it; an idle standalone GUI does no work at all.
+- **Text.** `WebGPURenderer.create()` and `ThreeOverlay.create()` automatically
+  load pre-compiled `.slug` v7.6 default fonts from `assets/fonts/` (Ubuntu
+  regular/bold as the default interface font, IBM Plex Serif, JetBrains Mono
+  NL). Additional `.slug`, `.ttf`, `.otf`, or `.ttc` fonts can be loaded at
+  runtime via `renderer.loadFont(name, urlOrBuffer, { bold, fallback })`,
+  `renderer.registerFont(...)`, or `renderer.addFallbackFont(...)`. Strings are
+  shaped once in scale-independent em space with kerning and cached per face,
+  and only the glyphs inside the clip rectangle are emitted by bisection, so a
+  line of 20,000 characters costs what shows of it. Complex scripts (combining
+  marks, RTL BiDi, Arabic joining) use OpenSlug's `layoutText` pipeline. All
+  GWEN text always renders with OpenSlug adaptive 4×4 supersampling
+  (`ShaderFlags.Super`), and titles/headings (column headers, collapsible
+  category headings, panel/window/group/folder/calendar titles) enable OpenSlug
+  optical weight boost (`ShaderFlags.Weight`, also controllable per label or
+  font via `opticalWeight`, or globally via `renderer.slugWeight`).
 - **Opacity.** `control.opacity`, `fadeIn()` and `fadeOut()` apply to whole subtrees.
 - **Sprites** of textured skins are sampled half a texel inside their slice,
   so fractional scales never bleed in neighbouring sprites.
 - **Colour space.** `renderer.colorSpace` is `'auto'` (linear for `*-srgb`
   targets), `'srgb'` or `'linear'`, for sRGB, float and HDR targets.
 - **Device loss.** A device the renderer created is replaced and every resource
-  rebuilt; for a shared device, call `setDevice()`.
+  (including OpenSlug font and shape GPU textures) is rebuilt; for a shared
+  device, call `setDevice()`.
 - **Your textures.** `renderer.drawTextureView(gpuTexture, …, { channels, exposure, mip, layer, rangeMin, rangeMax, srgb, checker })`
   shows float, integer and depth formats, 3D slices and multisampled textures.
 
@@ -267,14 +285,14 @@ white, meant for text on that skin's dark panels.)
 
 ## Development
 
-- `npm test` – 127 headless tests (layout, input, text, every control family, the new features) against the null renderer.
+- `npm test` – 130 headless tests (layout, input, text, OpenSlug font/shape caches, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
-- `npm run test:browser` – drives both demos in headless Chrome through real WebGPU with real mouse and
-  keyboard events (about 145 checks: interaction, replay correctness also while scrolling, the large-data controls, device loss,
+- `npm run test:browser` – drives both demos in headless Chrome/Edge through real WebGPU with real mouse and
+  keyboard events (148 checks: interaction, replay correctness also while scrolling and dragging, OpenSlug rendering, the large-data controls, device loss,
   fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
-- `npm run test:clip` – checks in headless Chrome that nothing is cut off (see "When there is not enough room").
+- `npm run test:clip` – checks in headless Chrome/Edge that nothing is cut off (see "When there is not enough room").
 - `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames
   through WebGPU, and `tools/bench/compare.mjs` puts two result files side by side. `docs/design.md` is written from them.
 - `python3 tools/docs_shots.py` – copies the screenshot baselines to the gallery above, so that the browser suite keeps
@@ -289,4 +307,3 @@ white, meant for text on that skin's dark panels.)
 - Caret positions inside text in complex scripts are approximate.
 - File dialogs are the browser's; "paths" are file names, with the `File` or handle in `info.data`.
 - `WindowCanvas` is a floating `<canvas>` element, not an OS window.
-- Arcs and polylines are drawn as overlapping round-capped segments, so a translucent one shows faint beads at its joints.

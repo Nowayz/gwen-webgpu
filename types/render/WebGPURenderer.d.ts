@@ -1,5 +1,10 @@
+import { OpenSlugRenderer } from 'openslug';
 import { Point } from '../core/types.js';
 import { Renderer } from './Renderer.js';
+export type FontSource = import('openslug').SlugFontData | string | URL | ArrayBuffer | Uint8Array;
+/**
+ * @typedef {import('openslug').SlugFontData | string | URL | ArrayBuffer | Uint8Array} FontSource
+ */
 export declare class WebGPURenderer extends Renderer {
     #private;
     device: GPUDevice;
@@ -14,6 +19,19 @@ export declare class WebGPURenderer extends Renderer {
      * `*-srgb` formats and "srgb" otherwise.
      */
     colorSpace: "auto" | "linear" | "srgb";
+    /**
+     * OpenSlug optical weight boost (`ShaderFlags.Weight`, `coverage = sqrt(coverage)`).
+     * `'auto'` enables it on linear-light targets and whenever a font/heading sets
+     * `opticalWeight: true`; set `true` to force it on all text or `false` to restrict
+     * it to explicit `font.opticalWeight` headings.
+     * @type {boolean|'auto'}
+     */
+    slugWeight: boolean | 'auto';
+    /**
+     * OpenSlug adaptive up-to-4×4 supersampling (`ShaderFlags.Super`) for vector shapes.
+     * GWEN text always enables `ShaderFlags.Super`.
+     */
+    slugSupersample: boolean;
     /**
      * Where the next frame goes. Leave null to draw to `context`. To composite
      * the GUI over your own frame set
@@ -37,7 +55,12 @@ export declare class WebGPURenderer extends Renderer {
         drawCalls: number;
         passes: number;
         replayed: number;
+        bytes: number;
         gpuMs: number;
+        slugVertices: number;
+        slugTriangles: number;
+        slugDrawCalls: number;
+        slugShaderFlags: number;
     };
     /**
      * A GpuTimer measuring the GUI's passes (as 'gui') when the renderer
@@ -45,25 +68,32 @@ export declare class WebGPURenderer extends Renderer {
      * @type {import('./GpuTimer.js').GpuTimer|null}
      */
     gpuTimer: import('./GpuTimer.js').GpuTimer | null;
-    /**
-     * Called with the GPUDeviceLostInfo when the device is lost. A device the
-     * renderer created itself is replaced automatically; for a shared device
-     * (e.g. three.js's) obtain a new one and pass it to setDevice().
-     */
+    /** Called with the GPUDeviceLostInfo when the device is lost. */
     onDeviceLost: any;
     /** Called after the renderer switched to a new device. */
     onDeviceRestored: any;
+    /** Called whenever a new OpenSlug font finishes loading. */
+    onFontLoaded: any;
     /**
-     * Requests a device and configures `element` for it.
+     * Requests a device, configures `element` for it, and loads the bundled default
+     * OpenSlug `.slug` fonts (unless `defaultFonts: false` is passed).
      * @param {HTMLCanvasElement|OffscreenCanvas} element
      * @param {{ device?: GPUDevice, alphaMode?: GPUCanvasAlphaMode, powerPreference?: GPUPowerPreference,
-     *           colorSpace?: 'auto'|'srgb'|'linear' }} [options]
+     *           colorSpace?: 'auto'|'srgb'|'linear', defaultFonts?: boolean, fontBaseUrl?: string|URL,
+     *           fonts?: Record<string, FontSource>, fallbackFonts?: FontSource[],
+     *           slugWeight?: boolean|'auto', slugSupersample?: boolean }} [options]
      */
     static create(element: HTMLCanvasElement | OffscreenCanvas, options?: {
         device?: GPUDevice;
         alphaMode?: GPUCanvasAlphaMode;
         powerPreference?: GPUPowerPreference;
         colorSpace?: 'auto' | 'srgb' | 'linear';
+        defaultFonts?: boolean;
+        fontBaseUrl?: string | URL;
+        fonts?: Record<string, FontSource>;
+        fallbackFonts?: FontSource[];
+        slugWeight?: boolean | 'auto';
+        slugSupersample?: boolean;
     }): Promise<WebGPURenderer>;
     /** Requests a device, with timestamp queries when the adapter has them (for GpuTimer). */
     /** @param {{ powerPreference?: GPUPowerPreference }} [options] */
@@ -72,21 +102,59 @@ export declare class WebGPURenderer extends Renderer {
     }): Promise<GPUDevice>;
     /**
      * @param {GPUDevice} device
-     * @param {{ context?: GPUCanvasContext, format?: GPUTextureFormat, colorSpace?: 'auto'|'srgb'|'linear' }} [options]
+     * @param {{ context?: GPUCanvasContext, format?: GPUTextureFormat, colorSpace?: 'auto'|'srgb'|'linear',
+     *           slugWeight?: boolean|'auto', slugSupersample?: boolean }} [options]
      */
-    constructor(device: GPUDevice, { context, format, colorSpace }?: {
+    constructor(device: GPUDevice, { context, format, colorSpace, slugWeight, slugSupersample }?: {
         context?: GPUCanvasContext;
         format?: GPUTextureFormat;
         colorSpace?: 'auto' | 'srgb' | 'linear';
+        slugWeight?: boolean | 'auto';
+        slugSupersample?: boolean;
     });
+    /** The underlying `OpenSlugRenderer` instance powering vector glyphs and shapes. */
+    get openSlug(): OpenSlugRenderer;
     /** True between a device loss and setDevice(). Frames are skipped meanwhile. */
     get deviceLost(): boolean;
     /**
-     * Moves every resource to `device`: pipelines, the atlas (images are copied
-     * back from their decoded sources, glyphs are re-rasterised on demand) and
-     * the canvas configuration. Cached controls are re-rendered.
+     * Moves every resource to `device`: quad pipelines, OpenSlug renderer, raster
+     * image atlas, OpenSlug font/shape textures, and canvas configuration.
      */
     setDevice(device: any): void;
+    /**
+     * Loads the bundled default OpenSlug `.slug` fonts (sans regular/bold, serif, mono).
+     * @param {string | URL} [baseUrl]
+     */
+    loadDefaultFonts(baseUrl?: string | URL): Promise<void>;
+    /**
+     * Loads a `.slug`, `.ttf`, `.otf`, or `.ttc` font (from URL, ArrayBuffer, Uint8Array,
+     * or `SlugFontData`) and registers it with OpenSlug under `name`.
+     * @param {string} name family name or slot (`'sans'`, `'serif'`, `'mono'`, or custom)
+     * @param {FontSource} source
+     * @param {{ bold?: boolean, fallback?: boolean }} [options]
+     */
+    loadFont(name: string, source: FontSource, options?: {
+        bold?: boolean;
+        fallback?: boolean;
+    }): Promise<import("openslug").SlugFontData>;
+    /**
+     * Synchronously registers an already-parsed/compiled OpenSlug `SlugFontData`.
+     * @param {string} name
+     * @param {import('openslug').SlugFontData} slugFont
+     * @param {{ bold?: boolean, fallback?: boolean }} [options]
+     */
+    registerFont(name: string, slugFont: import('openslug').SlugFontData, options?: {
+        bold?: boolean;
+        fallback?: boolean;
+    }): void;
+    /**
+     * Appends an OpenSlug `SlugFontData` to the fallback font chain for missing code points
+     * (e.g. CJK, Arabic, Emoji).
+     * @param {import('openslug').SlugFontData} slugFont
+     */
+    addFallbackFont(slugFont: import('openslug').SlugFontData): void;
+    /** Clears shaped-string caches (keeps registered OpenSlug fonts). */
+    clearFontCache(): void;
     /** @internal */
     _textureBindGroup(view: any): GPUBindGroup;
     /** @internal A uniform buffer + bind group describing one viewport. */
@@ -97,19 +165,15 @@ export declare class WebGPURenderer extends Renderer {
         height: number;
         linear: number;
     };
-    /** @internal Starts recording the instances `control` emits. */
+    /** @internal Starts recording the quads and OpenSlug primitives `control` emits. */
     beginRecord(control: any): any;
     /** @internal Finishes the record started by beginRecord(). */
     endRecord(_control: any, rec: any): void;
     noteClipped(sides: any): void;
     /**
-     * @internal Copies the instances of an unchanged subtree from the previous frame.
-     *
-     * Unchanged and in the same place under the same clip, the copy is exact. A subtree that
-     * has only moved (scrolling) is copied too, with its quads shifted, when that gives what
-     * drawing it again would: the move is a whole number of device pixels, and along each
-     * axis either nothing was cut by the clip before and nothing would be now, or the
-     * subtree did not move along that axis and the clip's edges on it are where they were.
+     * @internal Copies the quads and OpenSlug vertices/indices of an unchanged subtree
+     * from the previous frame, shifting positions in place when the control moved by
+     * whole device pixels.
      */
     replay(control: any): boolean;
     begin(): void;
@@ -118,8 +182,11 @@ export declare class WebGPURenderer extends Renderer {
     drawGradientRect(x: any, y: any, w: any, h: any, c00: any, c10: any, c01: any, c11: any): void;
     drawTexturedRect(texture: any, x: any, y: any, w: any, h: any, u1?: number, v1?: number, u2?: number, v2?: number): void;
     drawRoundedRect(x: any, y: any, w: any, h: any, radius: any, fill: any, border?: any, borderWidth?: number, fillBottom?: any): void;
+    drawCircle(cx: any, cy: any, radius: any, fill: any, border?: any, borderWidth?: number): void;
     drawShadow(x: any, y: any, w: any, h: any, radius: any, blur: any, color: any): void;
     drawLine(x0: any, y0: any, x1: any, y1: any, width: any, color: any): void;
+    drawPolyline(points: any, width: any, color: any): void;
+    drawArc(cx: any, cy: any, radius: any, a0: any, a1: any, width: any, color: any): void;
     drawTextureView(texture: any, x: any, y: any, w: any, h: any, u1?: number, v1?: number, u2?: number, v2?: number, options?: {}): void;
     /**
      * @param {string|ImageBitmap|HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageData|Blob} source
@@ -130,18 +197,13 @@ export declare class WebGPURenderer extends Renderer {
         atlas?: boolean;
     }): any;
     freeTexture(texture: any): void;
-    /** Forget every rasterised glyph, e.g. after a web font finished loading. */
-    clearFontCache(): void;
     measureText(font: any, text: any): Point;
     textOffsets(font: any, text: any): Float32Array<any>;
     renderText(font: any, x: any, y: any, text: any): void;
-    /** True if the cached image of `control` is current. */
     cacheValid(control: any): boolean;
-    /** Redirects drawing into the cache of `control`, with the control's top-left at the origin. */
     beginCache(control: any): void;
     endCache(_control: any): void;
     hasCache(control: any): boolean;
-    /** Draws the cached image of `control` at the current render offset. */
     drawCache(control: any): void;
     releaseCache(control: any): void;
     /** Frees every GPU resource owned by the renderer, and the device if the renderer created it. */

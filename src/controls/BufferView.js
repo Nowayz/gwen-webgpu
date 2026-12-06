@@ -1,4 +1,4 @@
-import { Pos, clamp } from '../core/types.js';
+import { Font, Pos, clamp } from '../core/types.js';
 import { Event } from '../core/Event.js';
 import { State, Platform } from '../core/State.js';
 import { Input } from '../input/Input.js';
@@ -366,7 +366,8 @@ export class BufferView extends Base {
 		digit = Math.ceil(digit);
 		const lineHeight = Math.ceil(r.measureText(font, 'Mg').y), gap = digit, byteGap = Math.ceil(digit * 0.6);
 		const offsetDigits = Math.max(8, (Math.max(1, this._bytes.length - 1)).toString(16).length), hexX = PAD + offsetDigits * digit + gap * 2;
-		const out = { font, scale, revision: skin.revision, digit, lineHeight, gap, byteGap, offsetDigits, hexX, pitch: digit * 2 + byteGap, asciiPitch: Math.ceil(wide), asciiX: 0, cells: [], width: 0 };
+		const headerFont = new Font(font.facename, font.size, font.bold, true);
+		const out = { font, headerFont, scale, revision: skin.revision, digit, lineHeight, gap, byteGap, offsetDigits, hexX, pitch: digit * 2 + byteGap, asciiPitch: Math.ceil(wide), asciiX: 0, cells: [], width: 0 };
 		if (this._layout) {
 			let x = hexX;
 			for (const field of this._fields) {
@@ -402,19 +403,19 @@ export class BufferView extends Base {
 
 	/** @internal */
 	_renderHeader(skin, header) {
-		const m = this.#measure(skin), r = skin.renderer, x0 = -this._list.scrollX, y = Math.round((header.height - m.lineHeight) / 2);
+		const m = this.#measure(skin), r = skin.renderer, hf = m.headerFont, x0 = -this._list.scrollX, y = Math.round((header.height - m.lineHeight) / 2);
 		r.setDrawColor(skin.colors.label.default);
-		r.renderText(m.font, x0 + PAD, y, 'Offset');
+		r.renderText(hf, x0 + PAD, y, 'Offset');
 		if (this._layout) {
 			const names = 'xyzw';
 			for (const cell of m.cells) {
 				const f = cell.field, title = f.count === 1 ? f.name : cell.k === 0 ? f.name + (f.count <= 4 ? '.x' : '[0]') : f.count <= 4 ? '.' + names[cell.k] : `[${cell.k}]`;
-				const w = r.measureText(m.font, title).x;
-				r.renderText(m.font, x0 + cell.x + cell.w - m.gap - w, y, title);
+				const w = r.measureText(hf, title).x;
+				r.renderText(hf, x0 + cell.x + cell.w - m.gap - w, y, title);
 			}
 		} else {
-			for (let c = 0; c < this._bytesPerRow; c++) r.renderText(m.font, x0 + m.hexX + c * m.pitch + (c >> 3) * m.gap, y, HEX[c & 255]);
-			r.renderText(m.font, x0 + m.asciiX, y, 'ASCII');
+			for (let c = 0; c < this._bytesPerRow; c++) r.renderText(hf, x0 + m.hexX + c * m.pitch + (c >> 3) * m.gap, y, HEX[c & 255]);
+			r.renderText(hf, x0 + m.asciiX, y, 'ASCII');
 		}
 	}
 

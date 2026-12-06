@@ -48,7 +48,7 @@ async def main():
             pg.on("pageerror", lambda e: errors.append(str(e)))
             pg.on("console", lambda m: errors.append(m.text) if m.type == "error" and "404" not in m.text else None)
             await pg.goto(base + "/demo/index.html")
-            await pg.wait_for_function("globalThis.app", timeout=30000)
+            await pg.wait_for_function("globalThis.app && !canvas._layoutWanted", timeout=30000)
             await pg.add_script_tag(path=os.path.join(ROOT, "tools", "snap.js"))
             await pg.evaluate("""() => { globalThis.log = []; app.hooks.onPrint = t => log.push(t);
                 globalThis.at = c => { const p = c.localPosToCanvas(0, 0); return [p.x + c.width / 2, p.y + c.height / 2]; };
@@ -62,6 +62,7 @@ async def main():
 
             # --- navigation through the collapsible list by clicking
             await click_c("find(app.list, c => c.name === 'Button')")
+            await pg.wait_for_function("!canvas._layoutWanted", timeout=10000)
             check("click list entry switches page", await ev("app.currentName") == "Button")
 
             # --- button press / down / up events, hover state
@@ -436,7 +437,7 @@ async def main():
                 const a = await snap(canvas, renderer, { redraw: false }), stats = { ...renderer.stats };
                 renderer.replayEnabled = false; const b = await snap(canvas, renderer); renderer.replayEnabled = true;
                 w.dispose(); app.statusBar.show();
-                return [a === b, stats.passes, stats.replayed, stats.quads];
+                return [a === b, stats.passes, stats.replayed, stats.quads - (canvas.drawBackground ? 1 : 0)];
             })()""")
             check("a moved window replayed with a shift is identical to a fully drawn one", moved_win[0], str(moved_win))
             check("and moving a cached window takes one pass with full replay", moved_win[1] == 1 and moved_win[2] == moved_win[3], str(moved_win))
@@ -518,7 +519,13 @@ async def main():
             idle = await ev("(async () => { rendered = 0; let passes = 0; const t = performance.now(); while (performance.now() - t < 1200) { await new Promise(requestAnimationFrame); passes += canvas.layoutPasses; } return [rendered, passes]; })()")
             check("idle GUI renders at most the 2 fps status tick and never lays out more", idle[0] <= 4 and idle[1] <= 8, str(idle))
             stats = await ev("renderer.stats")
-            check("a full frame is a single draw call", stats["drawCalls"] == 1, str(stats))
+            check("no DOM text overlay is installed", await ev("document.querySelector('.native-text') === null"))
+            check("OpenSlug renders glyphs and shapes on the GPU", await ev("!!renderer.openSlug") and stats["slugVertices"] > 0 and stats["slugDrawCalls"] > 0, str(stats))
+            await ev("setSkin('dark'); app.select('Data Grid')"); await pg.wait_for_timeout(300)
+            flat_stats = await ev("renderer.stats")
+            check("FlatSkin Data Grid frame renders exclusively through OpenSlug", flat_stats["slugDrawCalls"] > 0 and flat_stats["slugDrawCalls"] == flat_stats["drawCalls"], str(flat_stats))
+            check("OpenSlug text enables Super sampling and optical Weight on headings", (flat_stats["slugShaderFlags"] & 0x03) == 0x03, str(flat_stats))
+            await ev("setSkin('textured'); app.select('Button')"); await pg.wait_for_timeout(200)
 
             # --- a second, independent top-level canvas
             await ev("app.select('Window')"); await pg.wait_for_timeout(150)
@@ -585,7 +592,9 @@ async def fractional_pixel_ratio(p, base):
     b = await p.chromium.launch(executable_path=CHROME, headless=True, args=ARGS)
     pg = await (await b.new_context(viewport={"width": 1001, "height": 701}, device_scale_factor=1.5)).new_page()
     await pg.goto(base + "/demo/index.html")
-    await pg.wait_for_function("globalThis.app", timeout=30000)
+    await pg.wait_for_function("globalThis.app || globalThis.startupError", timeout=60000)
+    err = await pg.evaluate("globalThis.startupError ? String(globalThis.startupError) : null")
+    check("fractional pixel ratio demo starts", err is None, str(err))
     await pg.wait_for_timeout(300)
     ratios = set()
     for width in (1001, 1000, 937, 1002):

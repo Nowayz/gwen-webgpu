@@ -1,7 +1,8 @@
 # Working in this repository
 
-GWEN for WebGPU is a GUI toolkit in plain ES modules with a WebGPU renderer: no build step and no
-runtime dependencies. `README.md` says what it does. This file says how to change it.
+GWEN for WebGPU is a GUI toolkit in plain ES modules with a WebGPU renderer powered by
+[OpenSlug](https://github.com/Nowayz/OpenSlug) for GPU vector font glyphs and shapes: no build step.
+`README.md` says what it does. This file says how to change it.
 
 ## Layout
 
@@ -30,8 +31,8 @@ are not part of the repository: do not commit them.
 | `npm run test:clip` | Nothing is cut off, in the demos and on every unit-test page, at several window sizes. |
 | `npm run bench` | What things cost, headless; `python3 tools/bench/browser.py` for frames through WebGPU. Not pass or fail: compare two runs with `tools/bench/compare.mjs`. |
 
-The last two need Chrome (`CHROME=/path/to/chrome`), `pip install playwright pillow`, and `npm install`
-for three.js. Run every check your change can affect, and report which you ran and what failed. A
+The last two need Chrome/Edge (`CHROME=/path/to/chrome`, auto-detected on Windows), `pip install playwright pillow`,
+and `npm install` (for `openslug` and `three`). Run every check your change can affect, and report which you ran and what failed. A
 check you could not run is reported as not run, not as passed.
 
 ## A change is finished when nothing else here contradicts it
@@ -64,8 +65,8 @@ that is a different kind of thing (an offscreen render in place of a capture of 
 There are two sets, and they are made differently.
 
 **`test/screenshots/`** are baselines that `tools/browser_test.py` compares against. They are
-rendered offscreen (`tools/snap.js`, atlas text) in headless Chrome on its software WebGPU adapter,
-so they depend on that machine's fonts.
+rendered offscreen (`tools/snap.js`) with bundled OpenSlug `.slug` vector fonts and vector shapes,
+so they are independent of host OS fonts.
 
 - When a comparison fails, look at `tools/out/<name>-diff.png` before anything else. The difference
   is either the change you meant, or a regression. Only the first is a reason to update a baseline.
@@ -81,9 +82,7 @@ so they depend on that machine's fonts.
   `python3 tools/docs_shots.py`. So they are refreshed by refreshing the baselines, never on their
   own, and `python3 tools/docs_shots.py --check` says whether any has fallen behind. A page added to
   the gallery is first added to the screenshot list in `tools/browser_test.py`.
-- They show the renderer's own text. On screen the controls demo draws most text with the browser,
-  over the canvas (`demo/native-text.js`), and no capture that works headless sees both: say so
-  where it matters, as the README does under the gallery.
+- They render the exact OpenSlug GPU text and shapes shown on screen (no DOM text overlay).
 
 A new unit-test page changes the sidebar that every tile shows (its scroll bar gets shorter), so
 all of them are refreshed together then.
@@ -98,9 +97,9 @@ side, alternating the sides.
 
 ## Conventions
 
-- **No dependencies.** The library imports nothing from outside `src/`, three.js included: the
-  overlay works on the renderer it is handed. three.js is a development dependency for
-  `demo/three.html` and its test.
+- **Dependencies.** `openslug` is the sole runtime dependency (vector text and shapes). The library
+  never imports three.js: `three` is a development dependency for `demo/three.html` and its test, and
+  `ThreeOverlay` works on the renderer it is handed.
 - **No third-party code.** What the library needs is written here, from the specification or the
   original GWEN source. Other people's code may be read to compare against, not copied in.
 - **Nothing is cut off.** A control that runs out of room wraps (`LayoutFlow`), shortens its text

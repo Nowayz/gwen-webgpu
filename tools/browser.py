@@ -3,10 +3,20 @@ import os, sys, base64, io, socket, subprocess, time, contextlib
 from playwright.async_api import async_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
-# Flags that give headless Chrome a software WebGPU adapter; drop them on a machine with a real GPU.
-ARGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPU", "--use-angle=swiftshader", "--use-webgpu-adapter=swiftshader",
-        "--ignore-gpu-blocklist", "--no-sandbox", "--disable-gpu-sandbox"]
+if sys.platform == "win32":
+    _DEFAULT_CHROME = next((p for p in (
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ) if os.path.exists(p)), None)
+    ARGS = ["--enable-unsafe-webgpu", "--ignore-gpu-blocklist", "--no-sandbox"]
+else:
+    _DEFAULT_CHROME = "/usr/bin/google-chrome"
+    # Flags that give headless Chrome a software WebGPU adapter; drop them on a machine with a real GPU.
+    ARGS = ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPU", "--use-angle=swiftshader", "--use-webgpu-adapter=swiftshader",
+            "--ignore-gpu-blocklist", "--no-sandbox", "--disable-gpu-sandbox"]
+CHROME = os.environ.get("CHROME") or _DEFAULT_CHROME
 OUT = os.path.join(ROOT, "tools", "out")
 os.makedirs(OUT, exist_ok=True)
 

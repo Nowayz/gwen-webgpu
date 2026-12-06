@@ -96,10 +96,11 @@ export class Skin {
 	/** @param {import('../render/Renderer.js').Renderer} renderer */
 	constructor(renderer) {
 		this.renderer = renderer;
-		this.defaultFont = new Font('Arial', 10);
+		this.defaultFont = new Font('Ubuntu', 10);
 		/** The font family of monoFont. */
 		this.monoFace = 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
 		this._monoFont = null;
+		this._headingFont = null;
 		this.colors = makeColours();
 		/** Skin-specific named colours that `colors` is derived from (see FlatSkin). */
 		this.palette = {};
@@ -117,6 +118,17 @@ export class Skin {
 		const size = this.defaultFont.size, face = this.monoFace;
 		if (!this._monoFont || this._monoFont.size !== size || this._monoFont.facename !== face) this._monoFont = new Font(face, size);
 		return this._monoFont;
+	}
+
+	/**
+	 * Heading/title variant of `defaultFont` with OpenSlug optical weight enabled (`ShaderFlags.Weight`).
+	 */
+	get headingFont() {
+		const d = this.defaultFont;
+		if (!this._headingFont || this._headingFont.size !== d.size || this._headingFont.facename !== d.facename || this._headingFont.bold !== d.bold) {
+			this._headingFont = new Font(d.facename, d.size, d.bold, true);
+		}
+		return this._headingFont;
 	}
 
 	setDefaultFont(facename, size = 10) {

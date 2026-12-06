@@ -2919,3 +2919,108 @@ test('FlatThemes.studioLight and FlatSkin connected tab style render across all 
 	tc.dispose();
 	canvas.setSkin(prevSkin, true);
 });
+
+test('OpenSlug bundled default .slug fonts load, resolve, shape, and precompute Y-down glyph info', async () => {
+	const registry = new G.SlugFontRegistry();
+	assert.equal(registry.ready, false);
+	await registry.loadDefaults();
+	assert.equal(registry.ready, true);
+
+	const sans = registry.resolve(new G.Font('Ubuntu, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', 12));
+	const bold = registry.resolve(new G.Font('Ubuntu, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', 12, true));
+	const serif = registry.resolve(new G.Font('Georgia, serif', 13));
+	const mono = registry.resolve(new G.Font('ui-monospace, monospace', 11));
+	assert.ok(sans && bold && serif && mono, 'all four default slots resolve');
+	assert.equal(registry.resolve(new G.Font('sans-serif', 12)), sans, 'bare sans-serif resolves to Ubuntu sans, not serif');
+	assert.notEqual(sans, bold, 'bold resolves to the bold Ubuntu face');
+	assert.notEqual(sans, serif, 'serif resolves to IBM Plex Serif');
+	assert.notEqual(sans, mono, 'monospace resolves to JetBrains Mono');
+
+	// Skin defaults use Ubuntu and expose an optical-weight heading font.
+	assert.equal(canvas.skin.defaultFont.facename, 'Ubuntu');
+	assert.equal(canvas.skin.headingFont.opticalWeight, true);
+	assert.equal(new G.FlatSkin(canvas.skin.renderer, 'dark').defaultFont.facename.startsWith('Ubuntu'), true);
+
+	// List/column headers, category headings, panel/window/group titles enable optical weight.
+	const grid = new G.DataGrid(canvas);
+	grid.columns = [{ title: 'Name', key: 'name' }];
+	const cat = new G.CollapsibleCategory(canvas);
+	const win = new G.WindowControl(canvas);
+	const grp = new G.GroupBox(canvas);
+	const bar = new G.TabTitleBar(canvas);
+	const cal = new G.Calendar(canvas);
+	const tp = new G.TweakPanel(canvas, { title: 'Scene' });
+	assert.equal(grid._header.children[0].opticalWeight, true, 'DataGrid ColumnHeader uses opticalWeight');
+	assert.equal(cat._header.opticalWeight, true, 'CollapsibleCategory header uses opticalWeight');
+	assert.equal(win._title.opticalWeight, true, 'WindowControl title uses opticalWeight');
+	assert.equal(grp.opticalWeight, true, 'GroupBox title uses opticalWeight');
+	assert.equal(bar.opticalWeight, true, 'TabTitleBar uses opticalWeight');
+	assert.equal(cal._title.opticalWeight, true, 'Calendar title uses opticalWeight');
+	assert.equal(tp.root._header._label.opticalWeight, true, 'TweakPanel title uses opticalWeight');
+	grid.dispose(); cat.dispose(); win.dispose(); grp.dispose(); bar.dispose(); cal.dispose(); tp.dispose();
+
+	// Scale-independent em-space measurement, kerning, and glyph precomputation.
+	const wAV = sans.shape('AV', [], false).advanceEm;
+	const wA = sans.shape('A', [], false).advanceEm;
+	const wV = sans.shape('V', [], false).advanceEm;
+	assert.ok(wAV > 0 && wAV < wA + wV, `AV (${wAV}) should kern tighter than A+V (${wA + wV})`);
+
+	const sample = 'Hello, OpenSlug!';
+	const layout = sans.shape(sample, [], true);
+	assert.equal(layout.complex, false);
+	assert.equal(layout.count, sample.length);
+	assert.ok(layout.advanceEm > 6);
+	for (let i = 0; i < layout.count; i++) {
+		const gid = layout.gids[i];
+		if (gid < 0) continue;
+		const info = layout.faces[i].glyphInfo(gid);
+		if (sample[i] === ' ') { assert.equal(info, null); continue; }
+		assert.ok(info && info.nVerts >= 3 && info.tri.length >= 3, `glyph ${i} (${sample[i]}) has valid Y-down triangulation`);
+		assert.equal(info.normals.length, info.nVerts * 2);
+	}
+
+	// Monospace glyphs share equal advance width.
+	assert.equal(mono.shape('i', [], false).advanceEm, mono.shape('W', [], false).advanceEm, 'mono i and W match');
+
+	// Complex text (combining marks / RTL) routes through OpenSlug layoutText measurement.
+	const complex = sans.shape('cafe\u0301', [], true);
+	assert.equal(complex.complex, true);
+	assert.ok(complex.advanceEm > 1.5);
+
+	// Custom registration overrides by lowercased family name.
+	registry.register('MyCustomFace', serif.font);
+	assert.equal(registry.resolve(new G.Font('MyCustomFace, sans-serif', 14)), registry.wrap(serif.font));
+});
+
+test('OpenSlug vector shape cache compiles rounded rects, rings, capsules, arcs, and polylines', () => {
+	const cache = new G.SlugShapeCache();
+	assert.ok(cache.unitCircle.bandCountX > 0 && cache.unitCircle.bandCountY > 0);
+
+	const rr = cache.roundedRect(120, 32, 6);
+	assert.ok(rr.shape.bandCountX > 0 && rr.scale > 0);
+	assert.equal(cache.roundedRect(120, 32, 6).shape, rr.shape, 'identical normalized rounded rect is cached');
+
+	const ring = cache.roundedRectRing(120, 32, 6, 1.5);
+	assert.ok(ring.shape.bandCountX > 0 && ring.shape.bandCountY > 0);
+
+	const cRing = cache.circleRing(16, 2);
+	assert.ok(cRing.bandCountX > 0 && cRing.bandCountY > 0);
+
+	const cap = cache.capsule(40, 2);
+	assert.ok(cap.shape.bandCountX > 0 && cap.scale > 0);
+
+	const arcHalf = cache.circularArc(Math.PI, 0.25);
+	const arcFull = cache.circularArc(Math.PI * 2, 0.25);
+	assert.ok(arcHalf.bandCountX > 0 && arcFull.bandCountX > 0);
+
+	const chevron = cache.shortPolyline([0, 0, 5, 5, 10, 0], 2);
+	assert.ok(chevron.shape.bandCountX > 0 && chevron.scale > 0);
+
+	const wave = [];
+	for (let i = 0; i < 40; i++) wave.push(i * 4, 20 + Math.sin(i * 0.4) * 15);
+	const stroke = cache.longPolyline(wave, 2, 0xff44aaee, null);
+	assert.ok(stroke.album.pictures.length > 0 && stroke.album.meshVertices.length > 0 && stroke.album.textures.curveWidth > 0);
+	assert.equal(cache.longPolyline(wave, 2, 0xff44aaee, null).entry, stroke.entry, 'long polyline hits LRU cache');
+
+	cache.destroy();
+});

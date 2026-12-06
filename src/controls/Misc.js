@@ -35,6 +35,7 @@ export class GroupBox extends Label {
 		this.mouseInputEnabled = true;
 		this.set({ textPadding: [10, 0, 0, 0] });
 		this.alignment = Pos.Top | Pos.Left;
+		this.opticalWeight = true;
 		this._innerPanel = new Base(this);
 		this._innerPanel.dock = Pos.Fill;
 	}

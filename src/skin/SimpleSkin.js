@@ -50,7 +50,7 @@ const C = {
 export class SimpleSkin extends Skin {
 	constructor(renderer) {
 		super(renderer);
-		this.setDefaultFont('Microsoft Sans Serif', 11);
+		this.setDefaultFont('Ubuntu', 11);
 		this.palette = { ...C };
 
 		// The C++ Simple skin never initialised its colour table; give it one that reads well.

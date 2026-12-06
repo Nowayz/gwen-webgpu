@@ -8,7 +8,7 @@ import { Skin } from './Skin.js';
 export const FlatThemes = {
 	light: {
 		name: 'Light',
-		font: { face: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', size: 12 },
+		font: { face: 'Ubuntu, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', size: 12 },
 		metrics: { radius: 4, frameRadius: 2, windowRadius: 7, tabStyle: 'underline' },
 		palette: {
 			background: '#e7e9ee', panel: '#f5f6f8', panelAlt: '#eceef2',
@@ -26,7 +26,7 @@ export const FlatThemes = {
 	},
 	dark: {
 		name: 'Dark',
-		font: { face: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', size: 12 },
+		font: { face: 'Ubuntu, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', size: 12 },
 		metrics: { radius: 4, frameRadius: 2, windowRadius: 7, tabStyle: 'underline' },
 		palette: {
 			background: '#18191c', panel: '#232529', panelAlt: '#1e2023',
@@ -44,7 +44,7 @@ export const FlatThemes = {
 	},
 	studioLight: {
 		name: 'Studio Light',
-		font: { face: '"Jost", system-ui, -apple-system, "Segoe UI", sans-serif', size: 12 },
+		font: { face: 'Ubuntu, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', size: 12 },
 		metrics: { radius: 5, frameRadius: 3, windowRadius: 8, tabStyle: 'connected' },
 		palette: {
 			background: '#f4f4f6', panel: '#f6f6f8', panelAlt: '#ebebee',

@@ -204,6 +204,48 @@ Turned down, with the measurements:
 - **Uploading only the changed range of instances.** About 0.1 ms a frame at best, and a stale
   byte on the GPU is a bug that shows as garbage a frame later. Not worth it.
 
+### OpenSlug vector text and shapes
+
+All typography and applicable vector geometry (rounded rectangles, borders, circles, rings,
+lines, polylines, circular arcs, flat fills, and 1D linear gradients) now render exclusively
+through [OpenSlug](https://github.com/Nowayz/OpenSlug) (`OpenSlugRenderer`), replacing both
+the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
+
+- **Scale-independent shaping and precomputed Y-down glyphs** (`src/render/SlugFonts.js`).
+  Bundled `.slug` v7.6 fonts (`Ubuntu` regular/bold under UFL 1.0, `IBM Plex Serif` and
+  `JetBrains Mono NL` under SIL OFL 1.1) are parsed directly into GPU curve/band textures.
+  Strings are shaped once in em units (shared across all sizes, UI scales, and DPRs) with
+  flat ASCII advance/kerning tables, and unclipped Y-down glyph miter dilation normals and
+  triangulations are precomputed once per glyph. All GWEN text renders with OpenSlug
+  adaptive 4×4 supersampling (`ShaderFlags.Super`), and titles/headings enable optical
+  weight boost (`ShaderFlags.Weight`).
+- **Cached vector shape atlas and direct-stroke ribbons** (`src/render/SlugShapes.js`).
+  Normalized rounded rectangles, hollow rounded-rect borders, circles/rings, capsules,
+  analytical quadratic-Bézier circular arcs, and short UI polylines compile once into a shared
+  `SlugTextureAtlasBuilder('rgba32float')`; longer polylines (plots, curve editors) use
+  LRU-cached `OpenSlugVectorBuilder` `SLUG_STROKE` ribbons. Flat fills and 1D gradients emit
+  through OpenSlug's `SOLID_QUAD_SENTINEL` fast path and coalesce into any active unscissored
+  OpenSlug batch.
+- **Dual-stream replay.** `WebGPURenderer` double-buffers both the minimal raster quad stream
+  (sprites, `drawCache`, `drawShadow`, 4-corner HSV gradient, `drawTextureView`) and the
+  interleaved OpenSlug vertex/index stream, shifting both in place on scroll or window drag.
+
+Measured with `tools/bench/browser.py` on Windows Edge D3D12 WebGPU (Ubuntu default font,
+`ShaderFlags.Super` always on for text, `ShaderFlags.Weight` on headings):
+
+| Measurement | OpenSlug WebGPU | Notes |
+| --- | ---: | --- |
+| grid 1M rows × 6 columns: scroll 1 px a frame | 0.4 ms | matches prior 0.4 ms |
+| grid 1M rows × 6 columns: jump a page a frame | 0.8 ms | down from 1.4 ms |
+| console, lines of 20000 characters: scroll 1 px a frame | 1.7 ms | down from 1.9 ms |
+| measure text, 20,000 strings seen before: per character | 3.0 ns | down from 17.7 ns |
+| measure text, new strings: per character | 5.8 ns | down from 33.3 ns (no Canvas2D calls) |
+| draw a screen of text (60 lines × 120 characters): per glyph | 128.8 ns | 4-vertex tight polygons with `Super` |
+| hand 16,500 glyphs to the GPU (end of frame) | 1.9 ms | 4,666 KB vertex+index data vs 1,549 KB bitmap instances |
+| a 14188-character line clipped to 300 px: per draw | 0.01 ms | em-space bisection preserved |
+| first use of 1,000 new glyphs: per glyph | 0.5 µs | down from 302.5 µs (zero rasterisation/atlas stalls) |
+|   the same 1,000 at another subpixel offset: per glyph | 0.2 µs | down from 33.5 µs (resolution-independent curves) |
+
 ## DataGrid
 
 Before, the grid kept a second array of row objects as its view and rebuilt it with a

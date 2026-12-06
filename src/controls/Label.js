@@ -44,9 +44,12 @@ export class Label extends Base {
 
 	get font() { return this._text.font; }
 	set font(f) { this._text.font = f; }
+	/** Enables OpenSlug optical weight boost (`ShaderFlags.Weight`) for headings and titles. */
+	get opticalWeight() { return this._text.opticalWeight; }
+	set opticalWeight(b) { this._text.opticalWeight = b; }
 	/** Gives the label its own font. */
-	setFont(facename, size, bold = false) {
-		this._text.font = new Font(facename, size, bold);
+	setFont(facename, size, bold = false, opticalWeight = this._text.opticalWeight) {
+		this._text.font = new Font(facename, size, bold, opticalWeight);
 		this._text.refreshSize();
 	}
 
