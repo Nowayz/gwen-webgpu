@@ -65,7 +65,7 @@ that is a different kind of thing (an offscreen render in place of a capture of 
 There are two sets, and they are made differently.
 
 **`test/screenshots/`** are baselines that `tools/browser_test.py` compares against. They are
-rendered offscreen (`tools/snap.js`) with bundled OpenSlug `.slug` vector fonts and vector shapes,
+rendered offscreen (`tools/snap.js`) with bundled OpenSlug `.osf` vector fonts and vector shapes,
 so they are independent of host OS fonts.
 
 - When a comparison fails, look at `tools/out/<name>-diff.png` before anything else. The difference

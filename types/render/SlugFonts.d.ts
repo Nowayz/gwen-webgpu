@@ -1,13 +1,13 @@
 /**
- * Default bundled `.slug` v7.6 font assets compiled with `openslug-font`
- * (Ubuntu Regular/Bold under UFL 1.0, IBM Plex Serif & JetBrains Mono NL under SIL OFL 1.1;
+ * Default bundled lossless `.osf` v1 OpenSlug font assets (compiled with `openslug-font`;
+ * Ubuntu Regular/Bold under UFL 1.0, IBM Plex Serif & JetBrains Mono NL under SIL OFL 1.1;
  * see `assets/NOTICE.txt`).
  */
 export declare const DEFAULT_FONT_FILES: Readonly<{
-    'sans|0': "sans-regular.slug";
-    'sans|1': "sans-bold.slug";
-    'serif|0': "serif-regular.slug";
-    'mono|0': "mono-regular.slug";
+    'sans|0': "sans-regular.osf";
+    'sans|1': "sans-bold.osf";
+    'serif|0': "serif-regular.osf";
+    'mono|0': "mono-regular.osf";
 }>;
 /**
  * Scripts whose glyphs depend on neighbours (combining marks, RTL BiDi,
@@ -59,14 +59,24 @@ declare class AsciiShape {
     ensureTo(limitEm: number): number;
 }
 /**
- * Detects whether a binary buffer is a `.slug` file (`0x736c7567` LE magic) or a raw
- * TrueType/OpenType font (`.ttf`/`.otf`/`.ttc`) and returns `SlugFontData`.
+ * Synchronously detects whether a binary buffer is a `.slug` v7.6 file (`0x736c7567` LE magic)
+ * or a raw TrueType/OpenType font (`.ttf`/`.otf`/`.ttc`) and returns `SlugFontData`.
+ * For lossless `.osf` v1 buffers (which decompress via async `DecompressionStream`), use
+ * `decodeSlugFontBufferAsync()` or `loadSlugFontSource()`.
  * @param {ArrayBuffer | Uint8Array} buffer
  * @returns {import('openslug').SlugFontData}
  */
 export declare function decodeSlugFontBuffer(buffer: ArrayBuffer | Uint8Array): import('openslug').SlugFontData;
 /**
- * Fetches and parses a `.slug`, `.ttf`, `.otf`, or `.ttc` font from `url`.
+ * Detects whether a binary buffer is a lossless `.osf` v1 file (`'osf1'`), a `.slug` v7.6 file,
+ * or a raw TrueType/OpenType font (`.ttf`/`.otf`/`.ttc`) and resolves to `SlugFontData`.
+ * @param {ArrayBuffer | Uint8Array} buffer
+ * @param {import('openslug').OsfCodecOptions} [options]
+ * @returns {Promise<import('openslug').SlugFontData>}
+ */
+export declare function decodeSlugFontBufferAsync(buffer: ArrayBuffer | Uint8Array, options?: import('openslug').OsfCodecOptions): Promise<import('openslug').SlugFontData>;
+/**
+ * Fetches and parses an `.osf`, `.slug`, `.ttf`, `.otf`, or `.ttc` font from `url`.
  * Parsed `SlugFontData` is cached per URL across renderers.
  * @param {string | URL} url
  * @returns {Promise<import('openslug').SlugFontData>}
@@ -74,14 +84,14 @@ export declare function decodeSlugFontBuffer(buffer: ArrayBuffer | Uint8Array): 
 export declare function loadSlugFontFromUrl(url: string | URL): Promise<import('openslug').SlugFontData>;
 /**
  * Accepts a `SlugFontData`, URL string, `URL`, `ArrayBuffer`, or `Uint8Array`
- * and resolves to a `SlugFontData`.
+ * (`.osf`, `.slug`, `.ttf`, `.otf`, or `.ttc`) and resolves to a `SlugFontData`.
  * @param {import('openslug').SlugFontData | string | URL | ArrayBuffer | Uint8Array} source
  * @returns {Promise<import('openslug').SlugFontData>}
  */
 export declare function loadSlugFontSource(source: import('openslug').SlugFontData | string | URL | ArrayBuffer | Uint8Array): Promise<import('openslug').SlugFontData>;
 /**
- * Loads the bundled default `.slug` fonts (`sans`, `sans` bold, `serif`, `mono`).
- * @param {string | URL} [baseUrl] directory containing the `.slug` font files
+ * Loads the bundled default `.osf` OpenSlug fonts (`sans`, `sans` bold, `serif`, `mono`).
+ * @param {string | URL} [baseUrl] directory containing the default font files
  */
 export declare function loadDefaultSlugFonts(baseUrl?: string | URL): Promise<any>;
 declare function buildGlyphRenderInfo(glyph: any): {
@@ -270,7 +280,7 @@ export declare class SlugFontRegistry {
      */
     addFallback(slugFont: import('openslug').SlugFontData): SlugFontFace;
     /**
-     * Loads and registers the bundled default `.slug` fonts.
+     * Loads and registers the bundled default `.osf` OpenSlug fonts.
      * @param {string | URL} [baseUrl]
      */
     loadDefaults(baseUrl?: string | URL): Promise<void>;

@@ -132,10 +132,11 @@ OpenSlug batches.
   every frame, and most of it is a memory copy. Layout visits only what was
   invalidated and the path to it; an idle standalone GUI does no work at all.
 - **Text.** `WebGPURenderer.create()` and `ThreeOverlay.create()` automatically
-  load pre-compiled `.slug` v7.6 default fonts from `assets/fonts/` (Ubuntu
-  regular/bold as the default interface font, IBM Plex Serif, JetBrains Mono
-  NL). Additional `.slug`, `.ttf`, `.otf`, or `.ttc` fonts can be loaded at
-  runtime via `renderer.loadFont(name, urlOrBuffer, { bold, fallback })`,
+  load pre-compiled lossless `.osf` v1 OpenSlug default fonts from `assets/fonts/`
+  (Ubuntu regular/bold as the default interface font, IBM Plex Serif, JetBrains Mono
+  NL; 648 KB total vs 2.72 MB as raw `.slug`). Additional `.osf`, `.slug`, `.ttf`,
+  `.otf`, or `.ttc` fonts can be loaded at runtime via
+  `renderer.loadFont(name, urlOrBuffer, { bold, fallback })`,
   `renderer.registerFont(...)`, or `renderer.addFallbackFont(...)`. Strings are
   shaped once in scale-independent em space with kerning and cached per face,
   and only the glyphs inside the clip rectangle are emitted by bisection, so a

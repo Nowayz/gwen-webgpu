@@ -2920,11 +2920,23 @@ test('FlatThemes.studioLight and FlatSkin connected tab style render across all 
 	canvas.setSkin(prevSkin, true);
 });
 
-test('OpenSlug bundled default .slug fonts load, resolve, shape, and precompute Y-down glyph info', async () => {
+test('OpenSlug bundled default .osf fonts load, resolve, shape, round-trip .slug, and precompute Y-down glyph info', async () => {
 	const registry = new G.SlugFontRegistry();
 	assert.equal(registry.ready, false);
 	await registry.loadDefaults();
 	assert.equal(registry.ready, true);
+
+	// Verify both .osf async decode and .slug sync/async decode produce matching glyph tables.
+	const { readFileSync } = await import('node:fs');
+	const { decodeOsfToSlugBytes } = await import('openslug');
+	const osfBytes = readFileSync(new URL('../assets/fonts/mono-regular.osf', import.meta.url));
+	assert.throws(() => G.decodeSlugFontBuffer(osfBytes), /decodeSlugFontBufferAsync/);
+	const fromOsf = await G.decodeSlugFontBufferAsync(osfBytes);
+	const slugBytes = await decodeOsfToSlugBytes(osfBytes);
+	const fromSlugSync = G.decodeSlugFontBuffer(slugBytes);
+	const fromSlugAsync = await G.decodeSlugFontBufferAsync(slugBytes);
+	assert.equal(fromOsf.glyphs.length, fromSlugSync.glyphs.length);
+	assert.equal(fromSlugAsync.glyphs.length, fromSlugSync.glyphs.length);
 
 	const sans = registry.resolve(new G.Font('Ubuntu, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', 12));
 	const bold = registry.resolve(new G.Font('Ubuntu, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', 12, true));

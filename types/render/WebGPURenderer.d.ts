@@ -74,7 +74,7 @@ export declare class WebGPURenderer extends Renderer {
     onFontLoaded: any;
     /**
      * Requests a device, configures `element` for it, and loads the bundled default
-     * OpenSlug `.slug` fonts (unless `defaultFonts: false` is passed).
+     * OpenSlug `.osf` fonts (unless `defaultFonts: false` is passed).
      * @param {HTMLCanvasElement|OffscreenCanvas} element
      * @param {{ device?: GPUDevice, alphaMode?: GPUCanvasAlphaMode, powerPreference?: GPUPowerPreference,
      *           colorSpace?: 'auto'|'srgb'|'linear', defaultFonts?: boolean, fontBaseUrl?: string|URL,
@@ -120,12 +120,12 @@ export declare class WebGPURenderer extends Renderer {
      */
     setDevice(device: any): void;
     /**
-     * Loads the bundled default OpenSlug `.slug` fonts (sans regular/bold, serif, mono).
+     * Loads the bundled default OpenSlug `.osf` fonts (sans regular/bold, serif, mono).
      * @param {string | URL} [baseUrl]
      */
     loadDefaultFonts(baseUrl?: string | URL): Promise<void>;
     /**
-     * Loads a `.slug`, `.ttf`, `.otf`, or `.ttc` font (from URL, ArrayBuffer, Uint8Array,
+     * Loads an `.osf`, `.slug`, `.ttf`, `.otf`, or `.ttc` font (from URL, ArrayBuffer, Uint8Array,
      * or `SlugFontData`) and registers it with OpenSlug under `name`.
      * @param {string} name family name or slot (`'sans'`, `'serif'`, `'mono'`, or custom)
      * @param {FontSource} source

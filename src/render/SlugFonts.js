@@ -4,20 +4,22 @@ import {
 	ShaderFlags,
 	compileFontToSlug,
 	computeTransformedMiterNormals,
+	decodeOsf,
+	isOsfBuffer,
 	layoutText,
 	parseSlugFont,
 } from 'openslug';
 
 /**
- * Default bundled `.slug` v7.6 font assets compiled with `openslug-font`
- * (Ubuntu Regular/Bold under UFL 1.0, IBM Plex Serif & JetBrains Mono NL under SIL OFL 1.1;
+ * Default bundled lossless `.osf` v1 OpenSlug font assets (compiled with `openslug-font`;
+ * Ubuntu Regular/Bold under UFL 1.0, IBM Plex Serif & JetBrains Mono NL under SIL OFL 1.1;
  * see `assets/NOTICE.txt`).
  */
 export const DEFAULT_FONT_FILES = Object.freeze({
-	'sans|0': 'sans-regular.slug',
-	'sans|1': 'sans-bold.slug',
-	'serif|0': 'serif-regular.slug',
-	'mono|0': 'mono-regular.slug',
+	'sans|0': 'sans-regular.osf',
+	'sans|1': 'sans-bold.osf',
+	'serif|0': 'serif-regular.osf',
+	'mono|0': 'mono-regular.osf',
 });
 
 /**
@@ -175,13 +177,18 @@ const HEAVY_RE = /\b(impact|arial\s*black|heavy|black)\b/i;
 const parsedUrlCache = new Map();
 
 /**
- * Detects whether a binary buffer is a `.slug` file (`0x736c7567` LE magic) or a raw
- * TrueType/OpenType font (`.ttf`/`.otf`/`.ttc`) and returns `SlugFontData`.
+ * Synchronously detects whether a binary buffer is a `.slug` v7.6 file (`0x736c7567` LE magic)
+ * or a raw TrueType/OpenType font (`.ttf`/`.otf`/`.ttc`) and returns `SlugFontData`.
+ * For lossless `.osf` v1 buffers (which decompress via async `DecompressionStream`), use
+ * `decodeSlugFontBufferAsync()` or `loadSlugFontSource()`.
  * @param {ArrayBuffer | Uint8Array} buffer
  * @returns {import('openslug').SlugFontData}
  */
 export function decodeSlugFontBuffer(buffer) {
 	const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+	if (isOsfBuffer(bytes)) {
+		throw new Error('decodeSlugFontBuffer: .osf v1 buffers require async decoding; use decodeSlugFontBufferAsync() or loadSlugFontSource().');
+	}
 	if (bytes.byteLength >= 4 && new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true) === 0x736c7567) {
 		const ab = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
 			? /** @type {ArrayBuffer} */ (bytes.buffer)
@@ -192,7 +199,24 @@ export function decodeSlugFontBuffer(buffer) {
 }
 
 /**
- * Fetches and parses a `.slug`, `.ttf`, `.otf`, or `.ttc` font from `url`.
+ * Detects whether a binary buffer is a lossless `.osf` v1 file (`'osf1'`), a `.slug` v7.6 file,
+ * or a raw TrueType/OpenType font (`.ttf`/`.otf`/`.ttc`) and resolves to `SlugFontData`.
+ * @param {ArrayBuffer | Uint8Array} buffer
+ * @param {import('openslug').OsfCodecOptions} [options]
+ * @returns {Promise<import('openslug').SlugFontData>}
+ */
+export async function decodeSlugFontBufferAsync(buffer, options) {
+	const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+	if (isOsfBuffer(bytes)) {
+		const decoded = await decodeOsf(bytes, options);
+		if (decoded.kind !== 'font') throw new Error('Expected an OpenSlug font (.osf) buffer, got a vector album.');
+		return decoded;
+	}
+	return decodeSlugFontBuffer(bytes);
+}
+
+/**
+ * Fetches and parses an `.osf`, `.slug`, `.ttf`, `.otf`, or `.ttc` font from `url`.
  * Parsed `SlugFontData` is cached per URL across renderers.
  * @param {string | URL} url
  * @returns {Promise<import('openslug').SlugFontData>}
@@ -204,15 +228,16 @@ export function loadSlugFontFromUrl(url) {
 		pending = (async () => {
 			const proc = /** @type {any} */ (globalThis).process;
 			if (href.startsWith('file://') && proc?.versions?.node) {
-				const fsMod = 'node:fs/promises', urlMod = 'node:url';
-				const fs = await import(fsMod);
-				const { fileURLToPath } = await import(urlMod);
+				const fsMod = 'node:fs/promises', urlMod = 'node:url', zlibMod = 'node:zlib';
+				const [fs, { fileURLToPath }, { inflateRawSync }] = await Promise.all([
+					import(fsMod), import(urlMod), import(zlibMod),
+				]);
 				const data = await fs.readFile(fileURLToPath(href));
-				return decodeSlugFontBuffer(data);
+				return decodeSlugFontBufferAsync(data, { inflateRaw: d => inflateRawSync(d) });
 			}
 			const res = await fetch(href);
 			if (!res.ok) throw new Error(`Failed to load font ${href} (HTTP ${res.status})`);
-			return decodeSlugFontBuffer(await res.arrayBuffer());
+			return decodeSlugFontBufferAsync(await res.arrayBuffer());
 		})();
 		pending.catch(() => { parsedUrlCache.delete(href); });
 		parsedUrlCache.set(href, pending);
@@ -222,7 +247,7 @@ export function loadSlugFontFromUrl(url) {
 
 /**
  * Accepts a `SlugFontData`, URL string, `URL`, `ArrayBuffer`, or `Uint8Array`
- * and resolves to a `SlugFontData`.
+ * (`.osf`, `.slug`, `.ttf`, `.otf`, or `.ttc`) and resolves to a `SlugFontData`.
  * @param {import('openslug').SlugFontData | string | URL | ArrayBuffer | Uint8Array} source
  * @returns {Promise<import('openslug').SlugFontData>}
  */
@@ -234,14 +259,14 @@ export async function loadSlugFontSource(source) {
 		return loadSlugFontFromUrl(source);
 	}
 	if (source instanceof ArrayBuffer || source instanceof Uint8Array) {
-		return decodeSlugFontBuffer(source);
+		return decodeSlugFontBufferAsync(source);
 	}
 	throw new Error('Unsupported OpenSlug font source.');
 }
 
 /**
- * Loads the bundled default `.slug` fonts (`sans`, `sans` bold, `serif`, `mono`).
- * @param {string | URL} [baseUrl] directory containing the `.slug` font files
+ * Loads the bundled default `.osf` OpenSlug fonts (`sans`, `sans` bold, `serif`, `mono`).
+ * @param {string | URL} [baseUrl] directory containing the default font files
  */
 export async function loadDefaultSlugFonts(baseUrl = new URL('../../assets/fonts/', import.meta.url)) {
 	const base = baseUrl instanceof URL ? baseUrl : new URL(baseUrl, import.meta.url);
@@ -944,7 +969,7 @@ export class SlugFontRegistry {
 	}
 
 	/**
-	 * Loads and registers the bundled default `.slug` fonts.
+	 * Loads and registers the bundled default `.osf` OpenSlug fonts.
 	 * @param {string | URL} [baseUrl]
 	 */
 	async loadDefaults(baseUrl) {

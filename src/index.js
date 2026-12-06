@@ -18,7 +18,7 @@ export { Renderer, Texture } from './render/Renderer.js';
 export { WebGPURenderer } from './render/WebGPURenderer.js';
 export {
 	DEFAULT_FONT_FILES, SlugFontFace, SlugFontRegistry,
-	decodeSlugFontBuffer, loadSlugFontFromUrl, loadSlugFontSource, loadDefaultSlugFonts,
+	decodeSlugFontBuffer, decodeSlugFontBufferAsync, loadSlugFontFromUrl, loadSlugFontSource, loadDefaultSlugFonts,
 } from './render/SlugFonts.js';
 export { SlugShapeCache } from './render/SlugShapes.js';
 export { GpuTimer } from './render/GpuTimer.js';

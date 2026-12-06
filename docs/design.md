@@ -211,13 +211,15 @@ lines, polylines, circular arcs, flat fills, and 1D linear gradients) now render
 through [OpenSlug](https://github.com/Nowayz/OpenSlug) (`OpenSlugRenderer`), replacing both
 the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
 
-- **Scale-independent shaping and precomputed Y-down glyphs** (`src/render/SlugFonts.js`).
-  Bundled `.slug` v7.6 fonts (`Ubuntu` regular/bold under UFL 1.0, `IBM Plex Serif` and
-  `JetBrains Mono NL` under SIL OFL 1.1) are parsed directly into GPU curve/band textures.
-  Strings are shaped once in em units (shared across all sizes, UI scales, and DPRs) with
-  flat ASCII advance/kerning tables, and unclipped Y-down glyph miter dilation normals and
-  triangulations are precomputed once per glyph. All GWEN text renders with OpenSlug
-  adaptive 4×4 supersampling (`ShaderFlags.Super`).
+- **Scale-independent shaping, lossless `.osf` delivery, and precomputed Y-down glyphs** (`src/render/SlugFonts.js`).
+  Bundled default fonts (`Ubuntu` regular/bold under UFL 1.0, `IBM Plex Serif` and
+  `JetBrains Mono NL` under SIL OFL 1.1) are packed in OpenSlug's lossless `.osf` v1
+  delivery format (648 KB total vs 2.72 MB as `.slug`, 4.21× smaller with bit-exact curves)
+  and decoded into GPU curve/band textures on load (also accepting `.slug`, `.ttf`, `.otf`,
+  and `.ttc`). Strings are shaped once in em units (shared across all sizes, UI scales, and
+  DPRs) with flat ASCII advance/kerning tables, and unclipped Y-down glyph miter dilation
+  normals and triangulations are precomputed once per glyph. All GWEN text renders with
+  OpenSlug adaptive 4×4 supersampling (`ShaderFlags.Super`).
 - **Cached vector shape atlas and direct-stroke ribbons** (`src/render/SlugShapes.js`).
   Normalized rounded rectangles, hollow rounded-rect borders, circles/rings, capsules,
   analytical quadratic-Bézier circular arcs, and short UI polylines compile once into a shared
