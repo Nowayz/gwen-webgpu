@@ -111,6 +111,11 @@ export class SpinBox extends TextBox {
 		/** @type {number} */
 		this.cursor = CursorType.SizeWE;
 		this._scrub = null;
+		this._shownValid = false;
+		this._shownVal = NaN;
+		this._shownPrec = null;
+		this._shownStep = 0;
+		this._shownUnit = '';
 		// A click must not focus the field at once: pressing starts a possible drag, and only a
 		// release without dragging focuses it for typing. While focused, clicks stay inside it.
 		this.keyboardInputEnabled = false;
@@ -182,6 +187,13 @@ export class SpinBox extends TextBox {
 
 	#show() {
 		if (this.hasFocus) return;
+		if (this._shownValid && this._value === this._shownVal && this.precision === this._shownPrec
+			&& this.step === this._shownStep && this._unit === this._shownUnit) return;
+		this._shownValid = true;
+		this._shownVal = this._value;
+		this._shownPrec = this.precision;
+		this._shownStep = this.step;
+		this._shownUnit = this._unit;
 		this.setText(this.format(this._value), false);
 	}
 
@@ -222,6 +234,7 @@ export class SpinBox extends TextBox {
 		return true;
 	}
 	onLostKeyboardFocus() {
+		this._shownValid = false;
 		this.#commit();
 		this.keyboardInputEnabled = false;
 		this.cursor = CursorType.SizeWE;
@@ -229,6 +242,7 @@ export class SpinBox extends TextBox {
 	}
 	onKeyboardFocus() {
 		super.onKeyboardFocus?.();
+		this._shownValid = false;
 		this.keyboardInputEnabled = true;
 		this.cursor = CursorType.Beam;
 		this.updateCursor();

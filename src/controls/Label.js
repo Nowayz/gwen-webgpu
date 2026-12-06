@@ -133,7 +133,7 @@ export class Label extends Base {
 
 	postLayout(_skin) {
 		// Shortened text starts at the left, whatever the alignment: its beginning is what is shown.
-		const fits = !this._text.ellipsis || this._text.width <= this._innerBounds.w;
+		const fits = !this._text.ellipsis || this._text.width <= this._iw;
 		this._text.position(fits ? this._align : (this._align & ~(Pos.Right | Pos.CenterH)) | Pos.Left);
 		if (this.fitHeight) {
 			const p = this._padding, h = this._text.height + p.top + p.bottom;

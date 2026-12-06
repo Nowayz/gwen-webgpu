@@ -495,7 +495,7 @@ export class DockBase extends Base {
 		const dir = this.#dropDirection(p.x, p.y), r = this._hoverRect;
 		this.redraw();
 		if (dir === Pos.Fill) {
-			const b = this._innerBounds;
+			const b = this.innerBounds;
 			if (this._tabControl) r.set(b.x, b.y, b.w, b.h); else r.set(0, 0, 0, 0);
 			return;
 		}

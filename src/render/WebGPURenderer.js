@@ -1,10 +1,8 @@
 import {
-	GlyphShaderFlags,
 	OpenSlugRenderer,
 	SLUG_VERTEX_STRIDE,
 	SLUG_VERTEX_WORDS,
 	ShaderFlags,
-	SlugMeshBuilder,
 	buildAlbumMesh,
 	layoutText,
 	mat4Ortho,
@@ -241,6 +239,7 @@ class CacheTarget {
 		this.bindGroup = renderer._textureBindGroup(this.view);
 		this.u0 = 0; this.v0 = 0; this.u1 = 1; this.v1 = 1;
 		this.viewBinding = renderer._viewBinding(width, height);
+		this.mvp = mat4Ortho(0, width, height, 0);
 		this.batches = [];
 	}
 	destroy() {
@@ -297,6 +296,13 @@ const rgbaToColorRGBA = c => ({
 	b: ((c >>> 16) & 255) / 255,
 	a: ((c >>> 24) & 255) / 255,
 });
+const lerpColor = (a, b, t) => {
+	const r = Math.round((a & 255) + ((b & 255) - (a & 255)) * t);
+	const g = Math.round(((a >>> 8) & 255) + (((b >>> 8) & 255) - ((a >>> 8) & 255)) * t);
+	const bl = Math.round(((a >>> 16) & 255) + (((b >>> 16) & 255) - ((a >>> 16) & 255)) * t);
+	const al = Math.round(((a >>> 24) & 255) + (((b >>> 24) & 255) - ((a >>> 24) & 255)) * t);
+	return ((al << 24) | (bl << 16) | (g << 8) | r) >>> 0;
+};
 const scissorEqual = (a, b) => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]);
 
 /**
@@ -421,7 +427,6 @@ export class WebGPURenderer extends Renderer {
 		this.#prev = new InstanceBuffer(256);
 		this.#slugCur = new SlugStreamBuffer(4096, 8192);
 		this.#slugPrev = new SlugStreamBuffer(4096, 8192);
-		this.#meshBuilder = new SlugMeshBuilder(64, 96);
 		this.#fonts = new SlugFontRegistry();
 		this.#shapeCache = new SlugShapeCache();
 		this.#init();
@@ -437,14 +442,27 @@ export class WebGPURenderer extends Renderer {
 	#fonts;
 	/** @type {SlugShapeCache} */
 	#shapeCache;
-	/** @type {SlugMeshBuilder} */
-	#meshBuilder;
+	/** @type {Map<import('openslug').SlugFontData, import('openslug').OpenSlugGPUTextures>} */
+	#fontGpu = new Map();
+	#mainMvp = null;
+	#mainMvpW = 0;
+	#mainMvpH = 0;
+	/** @type {Parameters<OpenSlugRenderer['drawSubMesh']>[7]} */
+	#subMeshOpts = { mvp: undefined, viewportWidth: 0, viewportHeight: 0, shaderFlags: 0, scissorRect: undefined };
+	/** @type {import('openslug').RenderPassOptions} */
+	#renderRangeOpts = { format: 'bgra8unorm', linearVertexColor: false, viewportWidth: 0, viewportHeight: 0 };
+	#sx0 = 0;
+	#sy0 = 0;
+	#sx1 = 0;
+	#sy1 = 0;
+	#shortPolyPts = new Float64Array(12);
 
 	/** The underlying `OpenSlugRenderer` instance powering vector glyphs and shapes. */
 	get openSlug() { return this.#slug; }
 
 	#init() {
 		this.#lost = false;
+		this.#fontGpu.clear();
 		this.#initPipelineState();
 		this.#initAtlas();
 		this.#slug = new OpenSlugRenderer(this.device, {
@@ -729,7 +747,8 @@ export class WebGPURenderer extends Renderer {
 	#slugICount = 0;
 	#primCount = 0;
 	#gpuBuffer = null;
-	#batches = [];
+	#mainBatches = [];
+	#batches = this.#mainBatches;
 	#batch = null;
 	#frame = 0;
 
@@ -928,14 +947,16 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	/**
-	 * Emits a cached `SlugShapeData` from `#shapeCache` with an axis-aligned or
-	 * rotated affine transform, applying exact CPU `clipBox` clipping for axis-aligned
-	 * shapes and hardware scissor fallback when a rotated shape straddles the clip rect.
+	 * Emits a cached axis-aligned `ShapeRenderInfo` (`polyVertexCount: 0`, uniform positive scale)
+	 * directly into `#slugCur` with exact CPU em-space clipping, edge dilation masking, and optional
+	 * vertical gradient (matching OpenSlug's `SlugMeshBuilder.addShape` bit-for-bit with zero allocations).
 	 */
-	#emitSlugShape(shape, transform, rgba, gradient = undefined) {
-		if (!shape || shape.bandCountX === 0 || shape.bandCountY === 0) return;
-		const c = this.opacity < 1 ? mulAlpha(rgba, this.opacity) : rgba;
-		if ((c >>> 24) === 0 && (!gradient || gradient.color2.a === 0)) return;
+	#emitAxisShape(info, scale, tx, ty, rgba, botRgba = rgba, gradY1 = 0) {
+		if (!info || !info.valid) return;
+		const o = this.opacity;
+		const cTop = o < 1 ? mulAlpha(rgba, o) : rgba;
+		const cBot = botRgba === rgba ? cTop : (o < 1 ? mulAlpha(botRgba, o) : botRgba);
+		if ((cTop >>> 24) === 0 && (cBot >>> 24) === 0) return;
 
 		const f = this.scale * this.pixelRatio;
 		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
@@ -945,26 +966,119 @@ export class WebGPURenderer extends Renderer {
 			return;
 		}
 
-		const { m00, m01, m10, m11, tx, ty } = transform;
-		const b = shape.bounds;
-		const axisAligned = Math.abs(m01) < 1e-7 && Math.abs(m10) < 1e-7;
-
-		let bx0, by0, bx1, by1;
-		if (axisAligned) {
-			const ox0 = m00 * b.minX + tx, ox1 = m00 * b.maxX + tx;
-			const oy0 = m11 * b.minY + ty, oy1 = m11 * b.maxY + ty;
-			bx0 = Math.min(ox0, ox1); bx1 = Math.max(ox0, ox1);
-			by0 = Math.min(oy0, oy1); by1 = Math.max(oy0, oy1);
-		} else {
-			const c0x = m00 * b.minX + m01 * b.minY + tx, c0y = m10 * b.minX + m11 * b.minY + ty;
-			const c1x = m00 * b.maxX + m01 * b.minY + tx, c1y = m10 * b.maxX + m11 * b.minY + ty;
-			const c2x = m00 * b.maxX + m01 * b.maxY + tx, c2y = m10 * b.maxX + m11 * b.maxY + ty;
-			const c3x = m00 * b.minX + m01 * b.maxY + tx, c3y = m10 * b.minX + m11 * b.maxY + ty;
-			bx0 = Math.min(c0x, c1x, c2x, c3x) - 1;
-			bx1 = Math.max(c0x, c1x, c2x, c3x) + 1;
-			by0 = Math.min(c0y, c1y, c2y, c3y) - 1;
-			by1 = Math.max(c0y, c1y, c2y, c3y) + 1;
+		const ox0 = scale * info.minX + tx, ox1 = scale * info.maxX + tx;
+		const oy0 = scale * info.minY + ty, oy1 = scale * info.maxY + ty;
+		const cut = (ox0 < cx0 ? 1 : 0) | (oy0 < cy0 ? 2 : 0) | (ox1 > cx1 ? 4 : 0) | (oy1 > cy1 ? 8 : 0);
+		if (cut) {
+			this.#noteCut(cut, cx0, cy0, cx1, cy1);
+			if (ox1 <= cx0 || oy1 <= cy0 || ox0 >= cx1 || oy0 >= cy1) return;
 		}
+
+		const invS = 1 / scale;
+		let sx0, ex0, mL, sx1, ex1, mR, sy0, ey0, mT, sy1, ey1, mB;
+		if (cut) {
+			if (ox0 < cx0) { sx0 = cx0; ex0 = (cx0 - tx) * invS; mL = 0; }
+			else { sx0 = ox0; ex0 = info.minX; mL = 1; }
+			if (ox1 > cx1) { sx1 = cx1; ex1 = (cx1 - tx) * invS; mR = 0; }
+			else { sx1 = ox1; ex1 = info.maxX; mR = 1; }
+			if (oy0 < cy0) { sy0 = cy0; ey0 = (cy0 - ty) * invS; mT = 0; }
+			else { sy0 = oy0; ey0 = info.minY; mT = 1; }
+			if (oy1 > cy1) { sy1 = cy1; ey1 = (cy1 - ty) * invS; mB = 0; }
+			else { sy1 = oy1; ey1 = info.maxY; mB = 1; }
+		} else {
+			sx0 = ox0; ex0 = info.minX; mL = 1;
+			sx1 = ox1; ex1 = info.maxX; mR = 1;
+			sy0 = oy0; ey0 = info.minY; mT = 1;
+			sy1 = oy1; ey1 = info.maxY; mB = 1;
+		}
+
+		if (sx0 < this.#bx0) this.#bx0 = sx0;
+		if (sy0 < this.#by0) this.#by0 = sy0;
+		if (sx1 > this.#bx1) this.#bx1 = sx1;
+		if (sy1 > this.#by1) this.#by1 = sy1;
+
+		let col0, col1;
+		if (cTop === cBot) {
+			col0 = col1 = cTop >>> 0;
+		} else {
+			const invSpan = gradY1 > 1e-9 ? 1 / gradY1 : 0;
+			const t0 = ey0 <= 0 ? 0 : ey0 >= gradY1 ? 1 : ey0 * invSpan;
+			const t1 = ey1 <= 0 ? 0 : ey1 >= gradY1 ? 1 : ey1 * invSpan;
+			col0 = t0 === 0 ? (cTop >>> 0) : lerpColor(cTop, cBot, t0);
+			col1 = t1 === 1 ? (cBot >>> 0) : lerpColor(cTop, cBot, t1);
+		}
+
+		this.#reserveSlug(4, 6);
+		const baseV = this.#slugVCount, baseI = this.#slugICount;
+		const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
+		const rx0 = ex0 - info.emOrigX, rx1 = ex1 - info.emOrigX;
+		const ry0 = ey0 - info.emOrigY, ry1 = ey1 - info.emOrigY;
+		const bScaleX = info.bScaleX, bScaleY = info.bScaleY, bOffX = info.bOffX, bOffY = info.bOffY;
+		const glyphLoc = info.glyphLoc, bandMaxFlags = info.bandMaxFlags;
+
+		let w = baseV * SLUG_VERTEX_WORDS;
+		F[w] = sx0; F[w + 1] = sy0; F[w + 2] = -mL; F[w + 3] = -mT;
+		F[w + 4] = rx0; F[w + 5] = ry0; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+		F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invS;
+		F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+		U[w + 16] = col0;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = sx1; F[w + 1] = sy0; F[w + 2] = mR; F[w + 3] = -mT;
+		F[w + 4] = rx1; F[w + 5] = ry0; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+		F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invS;
+		F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+		U[w + 16] = col0;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = sx1; F[w + 1] = sy1; F[w + 2] = mR; F[w + 3] = mB;
+		F[w + 4] = rx1; F[w + 5] = ry1; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+		F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invS;
+		F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+		U[w + 16] = col1;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = sx0; F[w + 1] = sy1; F[w + 2] = -mL; F[w + 3] = mB;
+		F[w + 4] = rx0; F[w + 5] = ry1; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+		F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invS;
+		F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+		U[w + 16] = col1;
+
+		I[baseI] = baseV; I[baseI + 1] = baseV + 1; I[baseI + 2] = baseV + 2;
+		I[baseI + 3] = baseV; I[baseI + 4] = baseV + 2; I[baseI + 5] = baseV + 3;
+
+		const flags = (info.meshShaderFlags | (this.slugSupersample ? ShaderFlags.Super : 0)) & 0xff;
+		this.#appendSlug(SHAPE_ATLAS, flags, null, 4, 6);
+		this.#primCount++;
+	}
+
+	/**
+	 * Emits an orthonormal-rotated `ShapeRenderInfo` (`m00 = ux*s, m01 = -uy*s, m10 = uy*s, m11 = ux*s`)
+	 * directly into `#slugCur` with analytic rotated miter normals and hardware scissor on clip overlap.
+	 */
+	#emitRotatedShape(info, ux, uy, scale, tx, ty, rgba) {
+		if (!info || !info.valid) return;
+		const c = this.opacity < 1 ? mulAlpha(rgba, this.opacity) : rgba;
+		if ((c >>> 24) === 0) return;
+
+		const f = this.scale * this.pixelRatio;
+		const cx0 = Math.round(this.clipX * f), cy0 = Math.round(this.clipY * f);
+		const cx1 = Math.round((this.clipX + this.clipW) * f), cy1 = Math.round((this.clipY + this.clipH) * f);
+		if (cx1 <= cx0 || cy1 <= cy0) {
+			this.#noteCut(15, cx0, cy0, cx1, cy1);
+			return;
+		}
+
+		const m00 = ux * scale, m01 = -uy * scale, m10 = uy * scale, m11 = ux * scale;
+		const x0 = info.minX, y0 = info.minY, x1 = info.maxX, y1 = info.maxY;
+		const c0x = m00 * x0 + m01 * y0 + tx, c0y = m10 * x0 + m11 * y0 + ty;
+		const c1x = m00 * x1 + m01 * y0 + tx, c1y = m10 * x1 + m11 * y0 + ty;
+		const c2x = m00 * x1 + m01 * y1 + tx, c2y = m10 * x1 + m11 * y1 + ty;
+		const c3x = m00 * x0 + m01 * y1 + tx, c3y = m10 * x0 + m11 * y1 + ty;
+		const bx0 = Math.min(c0x, c1x, c2x, c3x) - 1;
+		const bx1 = Math.max(c0x, c1x, c2x, c3x) + 1;
+		const by0 = Math.min(c0y, c1y, c2y, c3y) - 1;
+		const by1 = Math.max(c0y, c1y, c2y, c3y) + 1;
 
 		const cut = (bx0 < cx0 ? 1 : 0) | (by0 < cy0 ? 2 : 0) | (bx1 > cx1 ? 4 : 0) | (by1 > cy1 ? 8 : 0);
 		if (cut) {
@@ -979,32 +1093,69 @@ export class WebGPURenderer extends Renderer {
 		if (rx1 > this.#bx1) this.#bx1 = rx1;
 		if (ry1 > this.#by1) this.#by1 = ry1;
 
-		const mb = this.#meshBuilder;
-		mb.reset();
-		const clipBox = cut && axisAligned ? { minX: cx0, minY: cy0, maxX: cx1, maxY: cy1 } : undefined;
-		const scissor = cut && !axisAligned ? [cx0, cy0, cx1 - cx0, cy1 - cy0] : null;
-		mb.addShape(shape, transform, rgbaToColorRGBA(c), gradient, clipBox);
-		const mesh = mb.build();
-		const extraFlags = this.slugSupersample ? ShaderFlags.Super : 0;
-		this.#appendSlugMesh(SHAPE_ATLAS, mesh, extraFlags, scissor);
+		this.#reserveSlug(4, 6);
+		const baseV = this.#slugVCount, baseI = this.#slugICount;
+		const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
+		const invS = 1 / scale;
+		const j00 = ux * invS, j01 = uy * invS, j10 = -uy * invS, j11 = ux * invS;
+		const ex0 = x0 - info.emOrigX, ex1 = x1 - info.emOrigX;
+		const ey0 = y0 - info.emOrigY, ey1 = y1 - info.emOrigY;
+		const bScaleX = info.bScaleX, bScaleY = info.bScaleY, bOffX = info.bOffX, bOffY = info.bOffY;
+		const glyphLoc = info.glyphLoc, bandMaxFlags = info.bandMaxFlags;
+		const colU32 = c >>> 0;
+
+		let w = baseV * SLUG_VERTEX_WORDS;
+		F[w] = c0x; F[w + 1] = c0y; F[w + 2] = -ux + uy; F[w + 3] = -uy - ux;
+		F[w + 4] = ex0; F[w + 5] = ey0; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+		F[w + 8] = j00; F[w + 9] = j01; F[w + 10] = j10; F[w + 11] = j11;
+		F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+		U[w + 16] = colU32;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = c1x; F[w + 1] = c1y; F[w + 2] = ux + uy; F[w + 3] = uy - ux;
+		F[w + 4] = ex1; F[w + 5] = ey0; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+		F[w + 8] = j00; F[w + 9] = j01; F[w + 10] = j10; F[w + 11] = j11;
+		F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+		U[w + 16] = colU32;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = c2x; F[w + 1] = c2y; F[w + 2] = ux - uy; F[w + 3] = uy + ux;
+		F[w + 4] = ex1; F[w + 5] = ey1; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+		F[w + 8] = j00; F[w + 9] = j01; F[w + 10] = j10; F[w + 11] = j11;
+		F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+		U[w + 16] = colU32;
+
+		w += SLUG_VERTEX_WORDS;
+		F[w] = c3x; F[w + 1] = c3y; F[w + 2] = -ux - uy; F[w + 3] = -uy + ux;
+		F[w + 4] = ex0; F[w + 5] = ey1; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+		F[w + 8] = j00; F[w + 9] = j01; F[w + 10] = j10; F[w + 11] = j11;
+		F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+		U[w + 16] = colU32;
+
+		I[baseI] = baseV; I[baseI + 1] = baseV + 1; I[baseI + 2] = baseV + 2;
+		I[baseI + 3] = baseV; I[baseI + 4] = baseV + 2; I[baseI + 5] = baseV + 3;
+
+		const scissor = cut ? [cx0, cy0, cx1 - cx0, cy1 - cy0] : null;
+		const flags = (info.meshShaderFlags | (this.slugSupersample ? ShaderFlags.Super : 0)) & 0xff;
+		this.#appendSlug(SHAPE_ATLAS, flags, scissor, 4, 6);
 		this.#primCount++;
 	}
 
-	/** Snaps a logical rectangle (relative to the render offset) to device pixels. */
+	/** Snaps a logical rectangle (relative to the render offset) to device pixels into `#sx0..#sy1`. */
 	#snap(x, y, w, h) {
 		const f = this.scale * this.pixelRatio;
-		let x0 = Math.round((x + this.offsetX) * f), y0 = Math.round((y + this.offsetY) * f);
+		const x0 = Math.round((x + this.offsetX) * f), y0 = Math.round((y + this.offsetY) * f);
 		let x1 = Math.round((x + w + this.offsetX) * f), y1 = Math.round((y + h + this.offsetY) * f);
 		if (x1 === x0 && w > 0) x1 = x0 + 1;
 		if (y1 === y0 && h > 0) y1 = y0 + 1;
-		return [x0, y0, x1, y1];
+		this.#sx0 = x0; this.#sy0 = y0; this.#sx1 = x1; this.#sy1 = y1;
 	}
 
 	/** A textured (or 4-corner bilinear gradient, via the white texel) quad in logical coordinates. */
 	#quad(region, x, y, w, h, u0, v0, u1, v1, c00, c10, c01, c11, clamp = null) {
-		const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
-		if (clamp) this.#emitQuad(region.bindGroup, MAIN, x0, y0, x1, y1, u0, v0, u1, v1, c00, c10, c01, c11, clamp[0], clamp[1], clamp[2], clamp[3]);
-		else this.#emitQuad(region.bindGroup, MAIN, x0, y0, x1, y1, u0, v0, u1, v1, c00, c10, c01, c11);
+		this.#snap(x, y, w, h);
+		if (clamp) this.#emitQuad(region.bindGroup, MAIN, this.#sx0, this.#sy0, this.#sx1, this.#sy1, u0, v0, u1, v1, c00, c10, c01, c11, clamp[0], clamp[1], clamp[2], clamp[3]);
+		else this.#emitQuad(region.bindGroup, MAIN, this.#sx0, this.#sy0, this.#sx1, this.#sy1, u0, v0, u1, v1, c00, c10, c01, c11);
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -1056,21 +1207,38 @@ export class WebGPURenderer extends Renderer {
 		this.#bx0 = Math.min(saved.pop(), rec.bx0);
 
 		const segments = (rec.segments ??= []);
-		segments.length = 0;
+		let segCount = 0;
 		const batches = this.#batches;
 		for (let i = rec.batchIndex; i < batches.length; i++) {
 			const b = batches[i];
 			if (b.kind === 'quad') {
 				const from = Math.max(b.first, rec.qStart), to = Math.min(b.first + b.count, rec.qEnd);
-				if (to > from) segments.push({ kind: 'quad', bindGroup: b.bindGroup, variant: b.variant, count: to - from });
+				if (to > from) {
+					let seg = segments[segCount];
+					if (seg) {
+						seg.kind = 'quad'; seg.bindGroup = b.bindGroup; seg.variant = b.variant; seg.count = to - from;
+						seg.source = null; seg.scissor = null;
+					} else {
+						segments.push({ kind: 'quad', bindGroup: b.bindGroup, variant: b.variant, count: to - from, source: null, shaderFlags: 0, scissor: null, vCount: 0, iCount: 0 });
+					}
+					segCount++;
+				}
 			} else {
 				const iFrom = Math.max(b.firstI, rec.siStart), iTo = Math.min(b.firstI + b.iCount, rec.siEnd);
 				if (iTo > iFrom) {
 					const vFrom = Math.max(b.firstV, rec.svStart), vTo = Math.min(b.firstV + b.vCount, rec.svEnd);
-					segments.push({ kind: 'slug', source: b.source, shaderFlags: b.shaderFlags, scissor: b.scissor, vCount: vTo - vFrom, iCount: iTo - iFrom });
+					let seg = segments[segCount];
+					if (seg) {
+						seg.kind = 'slug'; seg.source = b.source; seg.shaderFlags = b.shaderFlags; seg.scissor = b.scissor;
+						seg.vCount = vTo - vFrom; seg.iCount = iTo - iFrom; seg.bindGroup = null;
+					} else {
+						segments.push({ kind: 'slug', bindGroup: null, variant: '', count: 0, source: b.source, shaderFlags: b.shaderFlags, scissor: b.scissor, vCount: vTo - vFrom, iCount: iTo - iFrom });
+					}
+					segCount++;
 				}
 			}
 		}
+		rec.segCount = segCount;
 		this.#recStack.at(-1)?.children.push(rec);
 	}
 
@@ -1147,18 +1315,30 @@ export class WebGPURenderer extends Renderer {
 			this.#slugCur.u8.set(this.#slugPrev.u8.subarray(rec.svStart * SLUG_VERTEX_STRIDE, rec.svEnd * SLUG_VERTEX_STRIDE), svStart * SLUG_VERTEX_STRIDE);
 			if (sx !== 0 || sy !== 0) {
 				const F = this.#slugCur.f32;
-				for (let w = svStart * SLUG_VERTEX_WORDS, end = (svStart + svn) * SLUG_VERTEX_WORDS; w < end; w += SLUG_VERTEX_WORDS) {
-					F[w] += sx;
-					F[w + 1] += sy;
+				const startW = svStart * SLUG_VERTEX_WORDS, endW = (svStart + svn) * SLUG_VERTEX_WORDS;
+				if (sx === 0) {
+					for (let w = startW + 1; w < endW; w += SLUG_VERTEX_WORDS) F[w] += sy;
+				} else if (sy === 0) {
+					for (let w = startW; w < endW; w += SLUG_VERTEX_WORDS) F[w] += sx;
+				} else {
+					for (let w = startW; w < endW; w += SLUG_VERTEX_WORDS) {
+						F[w] += sx;
+						F[w + 1] += sy;
+					}
 				}
 			}
 			const srcIdx = this.#slugPrev.idx, dstIdx = this.#slugCur.idx;
 			const deltaV = svStart - rec.svStart;
-			for (let i = 0; i < sin; i++) dstIdx[siStart + i] = srcIdx[rec.siStart + i] + deltaV;
+			if (deltaV === 0) {
+				dstIdx.set(srcIdx.subarray(rec.siStart, rec.siEnd), siStart);
+			} else {
+				const siSrc = rec.siStart;
+				for (let i = 0; i < sin; i++) dstIdx[siStart + i] = srcIdx[siSrc + i] + deltaV;
+			}
 		}
 
-		const segs = rec.segments;
-		for (let i = 0; i < segs.length; i++) {
+		const segs = rec.segments, segCount = rec.segCount;
+		for (let i = 0; i < segCount; i++) {
 			const seg = segs[i];
 			if (seg.kind === 'quad') {
 				this.#appendQuad(seg.bindGroup, seg.variant, seg.count);
@@ -1222,7 +1402,8 @@ export class WebGPURenderer extends Renderer {
 		this.#slugVCount = 0;
 		this.#slugICount = 0;
 		this.#primCount = 0;
-		this.#batches = [];
+		this.#mainBatches.length = 0;
+		this.#batches = this.#mainBatches;
 		this.#batch = null;
 		this.#frameTargets.length = 0;
 		this.#recStack.length = 0;
@@ -1231,13 +1412,20 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	#useLinear(format) {
-		return this.colorSpace === 'linear' || (this.colorSpace === 'auto' && /-srgb$/.test(format));
+		return this.colorSpace === 'linear' || (this.colorSpace === 'auto' && format.endsWith('-srgb'));
 	}
 
 	#resolveSlugTextures(source, shapeTextures) {
 		if (source === SHAPE_ATLAS) return shapeTextures;
 		if (source && typeof source === 'object') {
-			if ('kind' in source && source.kind === 'font') return this.#slug.uploadFont(source).gpu;
+			if (source.kind === 'font') {
+				let gpu = this.#fontGpu.get(source);
+				if (!gpu) {
+					gpu = this.#slug.uploadFont(source).gpu;
+					this.#fontGpu.set(source, gpu);
+				}
+				return gpu;
+			}
 			if ('album' in source) {
 				if (!source.gpu) source.gpu = this.#slug.createTextures(source.album.textures, 'gwen-slug-polyline');
 				return source.gpu;
@@ -1283,9 +1471,12 @@ export class WebGPURenderer extends Renderer {
 		const shapeTextures = hasSlug ? this.#shapeCache.ensureTextures(slug) : null;
 		const slugVerts = this.#slugCur.u8, slugIndices = this.#slugCur.idx;
 
-		const queuePassSlug = (batches, targetW, targetH) => {
+		const subOpts = this.#subMeshOpts;
+		const queuePassSlug = (batches, targetW, targetH, mvp) => {
 			if (!hasSlug || !batches.length) return;
-			const mvp = mat4Ortho(0, targetW, targetH, 0);
+			subOpts.mvp = mvp;
+			subOpts.viewportWidth = targetW;
+			subOpts.viewportHeight = targetH;
 			for (let i = 0; i < batches.length; i++) {
 				const b = batches[i];
 				if (b.kind !== 'slug') continue;
@@ -1298,6 +1489,8 @@ export class WebGPURenderer extends Renderer {
 					if (sx1 <= sx0 || sy1 <= sy0) { b.slugIdx = -1; continue; }
 					scissor = /** @type {const} */ ([sx0, sy0, sx1 - sx0, sy1 - sy0]);
 				}
+				subOpts.shaderFlags = b.shaderFlags;
+				subOpts.scissorRect = scissor;
 				const textures = this.#resolveSlugTextures(b.source, shapeTextures);
 				b.slugIdx = slug.drawSubMesh(
 					textures,
@@ -1307,26 +1500,26 @@ export class WebGPURenderer extends Renderer {
 					slugIndices,
 					b.firstI,
 					b.iCount,
-					{
-						mvp,
-						viewportWidth: targetW,
-						viewportHeight: targetH,
-						shaderFlags: b.shaderFlags,
-						scissorRect: scissor,
-					},
+					subOpts,
 					b.firstV,
 					false,
 				);
 			}
 		};
 
-		for (const target of this.#frameTargets) queuePassSlug(target.batches, target.width, target.height);
-		queuePassSlug(this.#batches, width, height);
+		if (this.#mainMvpW !== width || this.#mainMvpH !== height || !this.#mainMvp) {
+			this.#mainMvp = mat4Ortho(0, width, height, 0);
+			this.#mainMvpW = width;
+			this.#mainMvpH = height;
+		}
+		for (const target of this.#frameTargets) queuePassSlug(target.batches, target.width, target.height, target.mvp);
+		queuePassSlug(this.#batches, width, height, this.#mainMvp);
 		if (hasSlug) slug.flushFrame();
 
 		const encoder = out.encoder ?? device.createCommandEncoder({ label: 'gwen' });
 		const timer = !out.encoder && this.gpuTimer?.device === device ? this.gpuTimer : null;
 		let drawCalls = 0, slugDrawCalls = 0, slugFlagsMask = 0;
+		const rrOpts = this.#renderRangeOpts;
 
 		const run = (targetView, clearValue, targetFormat, targetLinear, targetW, targetH, viewBinding, batches) => {
 			const pass = encoder.beginRenderPass({
@@ -1334,6 +1527,10 @@ export class WebGPURenderer extends Renderer {
 				timestampWrites: timer?.timestampWrites('gui'),
 			});
 			if (batches.length) {
+				rrOpts.format = targetFormat;
+				rrOpts.linearVertexColor = targetLinear;
+				rrOpts.viewportWidth = targetW;
+				rrOpts.viewportHeight = targetH;
 				let mode = null, quadVariant = null;
 				for (let i = 0; i < batches.length; i++) {
 					const b = batches[i];
@@ -1364,12 +1561,7 @@ export class WebGPURenderer extends Renderer {
 							endIdx++;
 							i++;
 						}
-						const s = slug.renderRange(pass, startIdx, endIdx, {
-							format: targetFormat,
-							linearVertexColor: targetLinear,
-							viewportWidth: targetW,
-							viewportHeight: targetH,
-						});
+						const s = slug.renderRange(pass, startIdx, endIdx, rrOpts);
 						drawCalls += s.drawCalls;
 						slugDrawCalls += s.drawCalls;
 						mode = 'slug';
@@ -1407,17 +1599,17 @@ export class WebGPURenderer extends Renderer {
 	// OpenSlug shape & rectangle primitives
 
 	drawFilledRect(x, y, w, h) {
-		const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
+		this.#snap(x, y, w, h);
 		const c = this.color.rgba;
-		this.#emitSolidRect(x0, y0, x1, y1, c, c, c, c);
+		this.#emitSolidRect(this.#sx0, this.#sy0, this.#sx1, this.#sy1, c, c, c, c);
 	}
 
 	drawGradientRect(x, y, w, h, c00, c10, c01, c11) {
 		const k00 = c00.rgba, k10 = c10.rgba, k01 = c01.rgba, k11 = c11.rgba;
 		// 1D vertical or horizontal linear gradients render natively through OpenSlug.
 		if ((k00 === k10 && k01 === k11) || (k00 === k01 && k10 === k11)) {
-			const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
-			this.#emitSolidRect(x0, y0, x1, y1, k00, k10, k01, k11);
+			this.#snap(x, y, w, h);
+			this.#emitSolidRect(this.#sx0, this.#sy0, this.#sx1, this.#sy1, k00, k10, k01, k11);
 			return;
 		}
 		// True 4-corner bilinear gradients (e.g. HSV saturation/value box) evaluate bilinearly in fragment stage.
@@ -1442,7 +1634,8 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	drawRoundedRect(x, y, w, h, radius, fill, border = null, borderWidth = 0, fillBottom = null) {
-		const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
+		this.#snap(x, y, w, h);
+		const x0 = this.#sx0, y0 = this.#sy0, x1 = this.#sx1, y1 = this.#sy1;
 		const dw = x1 - x0, dh = y1 - y0;
 		if (dw <= 0 || dh <= 0) return;
 		const f = this.scale * this.pixelRatio;
@@ -1456,6 +1649,7 @@ export class WebGPURenderer extends Renderer {
 			return;
 		}
 
+		const shapes = this.#shapeCache;
 		if (fill && fill.a > 0) {
 			const opaqueBorder = bw > 0 && border.a === 255 && this.opacity >= 1;
 			// Under an opaque border, tuck the fill halfway under the border to avoid any inner AA seam.
@@ -1468,18 +1662,15 @@ export class WebGPURenderer extends Renderer {
 				if (fr < 0.25 && !bw) {
 					this.#emitSolidRect(x0 + inset, y0 + inset, x1 - inset, y1 - inset, topRgba, topRgba, botRgba, botRgba);
 				} else {
-					const { shape, scale, nh } = this.#shapeCache.roundedRect(fw, fh, fr);
-					const grad = botRgba !== topRgba
-						? { color2: rgbaToColorRGBA(this.opacity < 1 ? mulAlpha(botRgba, this.opacity) : botRgba), y0: 0, y1: nh }
-						: undefined;
-					this.#emitSlugShape(shape, { m00: scale, m01: 0, m10: 0, m11: scale, tx: x0 + inset, ty: y0 + inset }, topRgba, grad);
+					const info = shapes.roundedRectInfo(fw, fh, fr);
+					this.#emitAxisShape(info, shapes.lastScale, x0 + inset, y0 + inset, topRgba, botRgba, shapes.lastNh);
 				}
 			}
 		}
 
 		if (bw > 0 && border.a > 0) {
-			const { shape, scale } = this.#shapeCache.roundedRectRing(dw, dh, r, bw);
-			this.#emitSlugShape(shape, { m00: scale, m01: 0, m10: 0, m11: scale, tx: x0, ty: y0 }, border.rgba);
+			const info = shapes.roundedRectRingInfo(dw, dh, r, bw);
+			this.#emitAxisShape(info, shapes.lastScale, x0, y0, border.rgba);
 		}
 	}
 
@@ -1493,13 +1684,13 @@ export class WebGPURenderer extends Renderer {
 			const opaqueBorder = bw > 0 && border.a === 255 && this.opacity >= 1;
 			const fr = bw > 0 ? dr - (opaqueBorder ? bw * 0.5 : bw) : dr;
 			if (fr > 0) {
-				this.#emitSlugShape(this.#shapeCache.unitCircle, { m00: fr, m01: 0, m10: 0, m11: fr, tx: dcx, ty: dcy }, fill.rgba);
+				this.#emitAxisShape(this.#shapeCache.unitCircleInfo, fr, dcx, dcy, fill.rgba);
 			}
 		}
 
 		if (bw > 0 && border.a > 0) {
-			const shape = this.#shapeCache.circleRing(dr, bw);
-			this.#emitSlugShape(shape, { m00: dr, m01: 0, m10: 0, m11: dr, tx: dcx, ty: dcy }, border.rgba);
+			const info = this.#shapeCache.circleRingInfo(dr, bw);
+			this.#emitAxisShape(info, dr, dcx, dcy, border.rgba);
 		}
 	}
 
@@ -1523,12 +1714,12 @@ export class WebGPURenderer extends Renderer {
 		const hw = Math.max(width * f, 1) * 0.5;
 		const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy);
 		if (len < 1e-3) {
-			this.#emitSlugShape(this.#shapeCache.unitCircle, { m00: hw, m01: 0, m10: 0, m11: hw, tx: ax, ty: ay }, color.rgba);
+			this.#emitAxisShape(this.#shapeCache.unitCircleInfo, hw, ax, ay, color.rgba);
 			return;
 		}
 		const ux = dx / len, uy = dy / len;
-		const { shape, scale } = this.#shapeCache.capsule(len, hw);
-		this.#emitSlugShape(shape, { m00: ux * scale, m01: -uy * scale, m10: uy * scale, m11: ux * scale, tx: ax, ty: ay }, color.rgba);
+		const info = this.#shapeCache.capsuleInfo(len, hw);
+		this.#emitRotatedShape(info, ux, uy, this.#shapeCache.lastScale, ax, ay, color.rgba);
 	}
 
 	drawPolyline(points, width, color) {
@@ -1540,17 +1731,23 @@ export class WebGPURenderer extends Renderer {
 		const f = this.scale * this.pixelRatio;
 		const ox = this.offsetX, oy = this.offsetY;
 		const dw = Math.max(width * f, 1);
+
+		// Short UI symbols (chevrons, checkmarks): cached normalized shape in shared UI atlas.
+		if (points.length <= 12) {
+			const dpts = this.#shortPolyPts;
+			for (let i = 0; i < points.length; i += 2) {
+				dpts[i] = (points[i] + ox) * f;
+				dpts[i + 1] = (points[i + 1] + oy) * f;
+			}
+			const info = this.#shapeCache.shortPolylineInfo(dpts, dw, points.length);
+			this.#emitAxisShape(info, this.#shapeCache.lastScale, this.#shapeCache.lastMinX, this.#shapeCache.lastMinY, color.rgba);
+			return;
+		}
+
 		const dpts = new Array(points.length);
 		for (let i = 0; i < points.length; i += 2) {
 			dpts[i] = (points[i] + ox) * f;
 			dpts[i + 1] = (points[i + 1] + oy) * f;
-		}
-
-		// Short UI symbols (chevrons, checkmarks): cached normalized shape in shared UI atlas.
-		if (points.length <= 12) {
-			const { shape, minX, minY, scale } = this.#shapeCache.shortPolyline(dpts, dw);
-			this.#emitSlugShape(shape, { m00: scale, m01: 0, m10: 0, m11: scale, tx: minX, ty: minY }, color.rgba);
-			return;
 		}
 
 		// Longer polylines (plots, curve editors): OpenSlug direct-stroke (`SLUG_STROKE`) ribbons.
@@ -1592,9 +1789,8 @@ export class WebGPURenderer extends Renderer {
 		if (dr <= 0 || sweep < 1e-5) return;
 		const dw = Math.max(width * f, 1);
 		const start = a0 <= a1 ? a0 : a1;
-		const shape = this.#shapeCache.circularArc(sweep, dw / dr);
-		const cos = Math.cos(start) * dr, sin = Math.sin(start) * dr;
-		this.#emitSlugShape(shape, { m00: cos, m01: -sin, m10: sin, m11: cos, tx: dcx, ty: dcy }, color.rgba);
+		const info = this.#shapeCache.circularArcInfo(sweep, dw / dr);
+		this.#emitRotatedShape(info, Math.cos(start), Math.sin(start), dr, dcx, dcy, color.rgba);
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -1605,10 +1801,10 @@ export class WebGPURenderer extends Renderer {
 	drawTextureView(texture, x, y, w, h, u1 = 0, v1 = 0, u2 = 1, v2 = 1, options = {}) {
 		const entry = this.#viewerEntry(texture, options);
 		if (!entry) return this.drawMissingImage(x, y, w, h);
-		const [x0, y0, x1, y1] = this.#snap(x, y, w, h);
+		this.#snap(x, y, w, h);
 		const c = this.color.rgba;
 		if (options.flipY) [v1, v2] = [v2, v1];
-		this.#emitQuad(entry.bindGroup, entry.variant, x0, y0, x1, y1, u1, v1, u2, v2, c, c, c, c);
+		this.#emitQuad(entry.bindGroup, entry.variant, this.#sx0, this.#sy0, this.#sx1, this.#sy1, u1, v1, u2, v2, c, c, c, c);
 	}
 
 	#viewerEntry(texture, options) {
@@ -1749,7 +1945,7 @@ export class WebGPURenderer extends Renderer {
 		}
 		const ascentPx = Math.ceil(face.ascentEm * fontSizePx);
 		const descentPx = Math.ceil(face.descentEm * fontSizePx);
-		const widthPx = text ? face.shape(text, this.#fonts.fallbacks, false).advanceEm * fontSizePx : 0;
+		const widthPx = text ? face.measureEm(text, this.#fonts.fallbacks) * fontSizePx : 0;
 		return new Point(Math.ceil(widthPx / f) + (text.length ? 1 : 0), Math.ceil((ascentPx + descentPx) / f));
 	}
 
@@ -1770,6 +1966,11 @@ export class WebGPURenderer extends Renderer {
 			}
 			return out;
 		}
+		if (shape.singleFace && !shape._advEm) {
+			const pensEm = shape.pensEm, adv = face.asciiAdv, n = shape.count;
+			for (let k = 0; k < n; k++) out[k + 1] = (pensEm[k] + adv[text.charCodeAt(k)]) * s;
+			return out;
+		}
 		const { pensEm, advEm, index, isSurrogate, count } = shape;
 		for (let k = 0; k < count; k++) {
 			const i = index[k], end = (pensEm[k] + advEm[k]) * s;
@@ -1777,6 +1978,108 @@ export class WebGPURenderer extends Renderer {
 			if (isSurrogate[k]) out[i + 2] = end;
 		}
 		return out;
+	}
+
+	/** Direct zero-allocation emission of a single clipped or unclipped glyph (fallback/COLR path). */
+	#emitOneGlyph(gFace, info, gx, baselineY, fontSizePx, invS, invNegS, colU32, cx0, cy0, cx1, cy1, shaderFlags) {
+		const ox0 = gx + info.minX * fontSizePx;
+		const ox1 = gx + info.maxX * fontSizePx;
+		const oy0 = baselineY - info.maxY * fontSizePx;
+		const oy1 = baselineY - info.minY * fontSizePx;
+		const cut = (ox0 < cx0 ? 1 : 0) | (oy0 < cy0 ? 2 : 0) | (ox1 > cx1 ? 4 : 0) | (oy1 > cy1 ? 8 : 0);
+		if (cut) {
+			this.#noteCut(cut, cx0, cy0, cx1, cy1);
+			if (ox1 <= cx0 || oy1 <= cy0 || ox0 >= cx1 || oy0 >= cy1) return;
+			let sx0, ex0, mL, sx1, ex1, mR, syTop, ey1, mT, syBot, ey0, mB;
+			if (ox0 < cx0) { sx0 = cx0; ex0 = (cx0 - gx) * invS; mL = 0; }
+			else { sx0 = ox0; ex0 = info.minX; mL = 1; }
+			if (ox1 > cx1) { sx1 = cx1; ex1 = (cx1 - gx) * invS; mR = 0; }
+			else { sx1 = ox1; ex1 = info.maxX; mR = 1; }
+			if (oy0 < cy0) { syTop = cy0; ey1 = (baselineY - cy0) * invS; mT = 0; }
+			else { syTop = oy0; ey1 = info.maxY; mT = 1; }
+			if (oy1 > cy1) { syBot = cy1; ey0 = (baselineY - cy1) * invS; mB = 0; }
+			else { syBot = oy1; ey0 = info.minY; mB = 1; }
+
+			this.#reserveSlug(4, 6);
+			const baseV = this.#slugVCount, baseI = this.#slugICount;
+			const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
+			const rx0 = ex0 - info.emOrigX, rx1 = ex1 - info.emOrigX;
+			const ry0 = ey0 - info.emOrigY, ry1 = ey1 - info.emOrigY;
+			const bScaleX = info.bScaleX, bScaleY = info.bScaleY, bOffX = info.bOffX, bOffY = info.bOffY;
+			const glyphLoc = info.glyphLoc, bandMaxFlags = info.bandMaxFlags;
+
+			let w = baseV * SLUG_VERTEX_WORDS;
+			F[w] = sx0; F[w + 1] = syBot; F[w + 2] = -mL; F[w + 3] = mB;
+			F[w + 4] = rx0; F[w + 5] = ry0; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+			F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+			F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+			U[w + 16] = colU32;
+
+			w += SLUG_VERTEX_WORDS;
+			F[w] = sx1; F[w + 1] = syBot; F[w + 2] = mR; F[w + 3] = mB;
+			F[w + 4] = rx1; F[w + 5] = ry0; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+			F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+			F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+			U[w + 16] = colU32;
+
+			w += SLUG_VERTEX_WORDS;
+			F[w] = sx1; F[w + 1] = syTop; F[w + 2] = mR; F[w + 3] = -mT;
+			F[w + 4] = rx1; F[w + 5] = ry1; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+			F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+			F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+			U[w + 16] = colU32;
+
+			w += SLUG_VERTEX_WORDS;
+			F[w] = sx0; F[w + 1] = syTop; F[w + 2] = -mL; F[w + 3] = -mT;
+			F[w + 4] = rx0; F[w + 5] = ry1; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+			F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+			F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+			U[w + 16] = colU32;
+
+			I[baseI] = baseV; I[baseI + 1] = baseV + 1; I[baseI + 2] = baseV + 2;
+			I[baseI + 3] = baseV; I[baseI + 4] = baseV + 2; I[baseI + 5] = baseV + 3;
+
+			this.#appendSlug(gFace.font, shaderFlags, null, 4, 6);
+			if (sx0 < this.#bx0) this.#bx0 = sx0;
+			if (syTop < this.#by0) this.#by0 = syTop;
+			if (sx1 > this.#bx1) this.#bx1 = sx1;
+			if (syBot > this.#by1) this.#by1 = syBot;
+			this.#primCount++;
+			return;
+		}
+
+		const nVerts = info.nVerts, tri = info.tri, iCount = tri.length, verts = info.verts;
+		this.#reserveSlug(nVerts, iCount);
+		const baseV = this.#slugVCount, baseI = this.#slugICount;
+		const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
+		const bScaleX = info.bScaleX, bScaleY = info.bScaleY, bOffX = info.bOffX, bOffY = info.bOffY;
+		const glyphLoc = info.glyphLoc, bandMaxFlags = info.bandMaxFlags;
+		for (let v = 0, o = 0, w = baseV * SLUG_VERTEX_WORDS; v < nVerts; v++, o += 6, w += SLUG_VERTEX_WORDS) {
+			F[w] = gx + fontSizePx * verts[o];
+			F[w + 1] = baselineY - fontSizePx * verts[o + 1];
+			F[w + 2] = verts[o + 2];
+			F[w + 3] = verts[o + 3];
+			F[w + 4] = verts[o + 4];
+			F[w + 5] = verts[o + 5];
+			U[w + 6] = glyphLoc;
+			U[w + 7] = bandMaxFlags;
+			F[w + 8] = invS;
+			F[w + 9] = 0;
+			F[w + 10] = 0;
+			F[w + 11] = invNegS;
+			F[w + 12] = bScaleX;
+			F[w + 13] = bScaleY;
+			F[w + 14] = bOffX;
+			F[w + 15] = bOffY;
+			U[w + 16] = colU32;
+		}
+		for (let k = 0; k < iCount; k++) I[baseI + k] = baseV + tri[k];
+		this.#appendSlug(gFace.font, shaderFlags, null, nVerts, iCount);
+		if (ox0 < this.#bx0) this.#bx0 = ox0;
+		if (ox1 > this.#bx1) this.#bx1 = ox1;
+		if (oy0 < this.#by0) this.#by0 = oy0;
+		if (oy1 > this.#by1) this.#by1 = oy1;
+		this.#primCount++;
 	}
 
 	renderText(font, x, y, text) {
@@ -1803,7 +2106,9 @@ export class WebGPURenderer extends Renderer {
 		const c = this.opacity < 1 ? mulAlpha(this.color.rgba, this.opacity) : this.color.rgba;
 		if ((c >>> 24) === 0) return;
 
-		const shape = face.shape(text, this.#fonts.fallbacks, true);
+		const reachPx = face.reachEm * fontSizePx;
+		const maxEm = (cx1 - px + reachPx) / fontSizePx;
+		const shape = face.shapeForDraw(text, this.#fonts.fallbacks, maxEm);
 		if (shape.complex) {
 			const clipBox = { minX: cx0, minY: cy0, maxX: cx1, maxY: cy1 };
 			const laid = layoutText(face.font, text, {
@@ -1838,8 +2143,7 @@ export class WebGPURenderer extends Renderer {
 		}
 
 		// Binary-search only the glyphs that can intersect [cx0, cx1].
-		const { faces, gids, pensEm, count } = shape;
-		const reachPx = face.reachEm * fontSizePx;
+		const gids = shape.gids, pensEm = shape.pensEm, count = shape.count;
 		let first = 0, last = count;
 		if (px + reachPx < cx0) {
 			const limitEm = (cx0 - px - reachPx) / fontSizePx;
@@ -1850,114 +2154,344 @@ export class WebGPURenderer extends Renderer {
 			}
 		}
 		if (px + shape.advanceEm * fontSizePx - reachPx > cx1) {
-			const limitEm = (cx1 - px + reachPx) / fontSizePx;
 			for (let lo = first, hi = count; ; ) {
 				if (lo >= hi) { last = lo; break; }
 				const mid = (lo + hi) >> 1;
-				if (pensEm[mid] <= limitEm) lo = mid + 1; else hi = mid;
+				if (pensEm[mid] <= maxEm) lo = mid + 1; else hi = mid;
 			}
 		}
-		if (first > 0 || last < count) this.#noteCut((first > 0 ? 1 : 0) | (last < count ? 4 : 0), cx0, cy0, cx1, cy1);
+		const rightClip = last < count || shape.complete === false;
+		if (first > 0 || rightClip) this.#noteCut((first > 0 ? 1 : 0) | (rightClip ? 4 : 0), cx0, cy0, cx1, cy1);
 		if (last <= first) return;
 
 		const invS = 1 / fontSizePx;
 		const invNegS = -invS;
-		let clipBox = null;
-		let colorObj = null;
+		const colU32 = c >>> 0;
+		const baseLinearWeight = this.slugWeight === true
+			|| (this.slugWeight === 'auto' && this.#useLinear(this.output?.format ?? this.format));
+		const primaryFlags = (ShaderFlags.Super | ((baseLinearWeight || (font.bold && (face.font.metrics.weightClass ?? 400) < 600)) ? ShaderFlags.Weight : 0));
 
-		const emitOne = (gFace, gid, gx, rgba, isColorLayer) => {
-			const info = gFace.glyphInfo(gid);
-			if (!info) return;
-			const ox0 = gx + info.minX * fontSizePx;
-			const ox1 = gx + info.maxX * fontSizePx;
-			const oy0 = baselineY - info.maxY * fontSizePx;
-			const oy1 = baselineY - info.minY * fontSizePx;
+		// Fast coalesced single-face run path: reserves once, writes straight to `#slugCur`,
+		// emits one batch per string, and skips per-glyph clip checks when proven inside [cx0..cy1].
+		if (shape.singleFace && !face.hasColorLayers && face.uniformMeshFlags >= 0) {
+			const span = last - first;
+			const runFlags = (primaryFlags | face.uniformMeshFlags) & 0xff;
+			const renderInfo = face._renderInfo;
+			const allInside = baselineY - face.maxGlyphY * fontSizePx >= cy0
+				&& baselineY - face.minGlyphY * fontSizePx <= cy1
+				&& px + (pensEm[first] + face.minGlyphX) * fontSizePx >= cx0
+				&& px + (pensEm[last - 1] + face.maxGlyphX) * fontSizePx <= cx1;
 
-			const cut = (ox0 < cx0 ? 1 : 0) | (oy0 < cy0 ? 2 : 0) | (ox1 > cx1 ? 4 : 0) | (oy1 > cy1 ? 8 : 0);
-			if (cut) {
-				this.#noteCut(cut, cx0, cy0, cx1, cy1);
-				if (ox1 <= cx0 || oy1 <= cy0 || ox0 >= cx1 || oy0 >= cy1) return;
-				clipBox ??= { minX: cx0, minY: cy0, maxX: cx1, maxY: cy1 };
-				const mb = this.#meshBuilder;
-				mb.reset();
-				const col = isColorLayer ? rgbaToColorRGBA(rgba) : (colorObj ??= rgbaToColorRGBA(c));
-				mb.addShape(info.glyph, { m00: fontSizePx, m01: 0, m10: 0, m11: -fontSizePx, tx: gx, ty: baselineY }, col, undefined, clipBox);
-				const mesh = mb.build();
-				this.#appendSlugMesh(gFace.font, mesh, this.#textShaderFlags(0, font, gFace), null);
-				const rx0 = Math.max(ox0, cx0), ry0 = Math.max(oy0, cy0);
-				const rx1 = Math.min(ox1, cx1), ry1 = Math.min(oy1, cy1);
-				if (rx0 < this.#bx0) this.#bx0 = rx0;
-				if (ry0 < this.#by0) this.#by0 = ry0;
-				if (rx1 > this.#bx1) this.#bx1 = rx1;
-				if (ry1 > this.#by1) this.#by1 = ry1;
-				this.#primCount++;
+			if (allInside) {
+				this.#reserveSlug(span * face.maxGlyphVerts, span * face.maxGlyphIndices);
+				const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
+				const startV = this.#slugVCount, startI = this.#slugICount;
+				let curV = startV, curI = startI, prims = 0;
+				let bx0 = this.#bx0, by0 = this.#by0, bx1 = this.#bx1, by1 = this.#by1;
+
+				for (let i = first; i < last; i++) {
+					const gid = gids[i];
+					if (gid < 0) continue;
+					let info = renderInfo[gid];
+					if (info === undefined) info = face.glyphInfo(gid);
+					if (!info) continue;
+
+					const gx = px + pensEm[i] * fontSizePx;
+					const ox0 = gx + info.minX * fontSizePx, ox1 = gx + info.maxX * fontSizePx;
+					const oy0 = baselineY - info.maxY * fontSizePx, oy1 = baselineY - info.minY * fontSizePx;
+					if (ox0 < bx0) bx0 = ox0;
+					if (ox1 > bx1) bx1 = ox1;
+					if (oy0 < by0) by0 = oy0;
+					if (oy1 > by1) by1 = oy1;
+
+					const verts = info.verts, nVerts = info.nVerts, tri = info.tri;
+					const bScaleX = info.bScaleX, bScaleY = info.bScaleY, bOffX = info.bOffX, bOffY = info.bOffY;
+					const glyphLoc = info.glyphLoc, bandMaxFlags = info.bandMaxFlags;
+					let w = curV * SLUG_VERTEX_WORDS;
+
+					if (nVerts === 4) {
+						F[w] = gx + fontSizePx * verts[0]; F[w + 1] = baselineY - fontSizePx * verts[1];
+						F[w + 2] = verts[2]; F[w + 3] = verts[3]; F[w + 4] = verts[4]; F[w + 5] = verts[5];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[6]; F[w + 1] = baselineY - fontSizePx * verts[7];
+						F[w + 2] = verts[8]; F[w + 3] = verts[9]; F[w + 4] = verts[10]; F[w + 5] = verts[11];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[12]; F[w + 1] = baselineY - fontSizePx * verts[13];
+						F[w + 2] = verts[14]; F[w + 3] = verts[15]; F[w + 4] = verts[16]; F[w + 5] = verts[17];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[18]; F[w + 1] = baselineY - fontSizePx * verts[19];
+						F[w + 2] = verts[20]; F[w + 3] = verts[21]; F[w + 4] = verts[22]; F[w + 5] = verts[23];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						I[curI] = curV + tri[0]; I[curI + 1] = curV + tri[1]; I[curI + 2] = curV + tri[2];
+						I[curI + 3] = curV + tri[3]; I[curI + 4] = curV + tri[4]; I[curI + 5] = curV + tri[5];
+						curV += 4;
+						curI += 6;
+					} else if (nVerts === 3) {
+						F[w] = gx + fontSizePx * verts[0]; F[w + 1] = baselineY - fontSizePx * verts[1];
+						F[w + 2] = verts[2]; F[w + 3] = verts[3]; F[w + 4] = verts[4]; F[w + 5] = verts[5];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[6]; F[w + 1] = baselineY - fontSizePx * verts[7];
+						F[w + 2] = verts[8]; F[w + 3] = verts[9]; F[w + 4] = verts[10]; F[w + 5] = verts[11];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[12]; F[w + 1] = baselineY - fontSizePx * verts[13];
+						F[w + 2] = verts[14]; F[w + 3] = verts[15]; F[w + 4] = verts[16]; F[w + 5] = verts[17];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						I[curI] = curV + tri[0]; I[curI + 1] = curV + tri[1]; I[curI + 2] = curV + tri[2];
+						curV += 3;
+						curI += 3;
+					} else {
+						for (let v = 0, o = 0; v < nVerts; v++, o += 6, w += SLUG_VERTEX_WORDS) {
+							F[w] = gx + fontSizePx * verts[o]; F[w + 1] = baselineY - fontSizePx * verts[o + 1];
+							F[w + 2] = verts[o + 2]; F[w + 3] = verts[o + 3]; F[w + 4] = verts[o + 4]; F[w + 5] = verts[o + 5];
+							U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+							F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+							F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+							U[w + 16] = colU32;
+						}
+						const iLen = tri.length;
+						for (let k = 0; k < iLen; k++) I[curI + k] = curV + tri[k];
+						curV += nVerts;
+						curI += iLen;
+					}
+					prims++;
+				}
+
+				if (curV > startV) {
+					this.#appendSlug(face.font, runFlags, null, curV - startV, curI - startI);
+					this.#bx0 = bx0; this.#by0 = by0; this.#bx1 = bx1; this.#by1 = by1;
+					this.#primCount += prims;
+				}
 				return;
 			}
 
-			// Fast path: unclipped glyph written straight into `#slugCur` using precomputed Y-down miter normals.
-			const nVerts = info.nVerts, tri = info.tri, iCount = tri.length;
-			this.#reserveSlug(nVerts, iCount);
-			const baseV = this.#slugVCount, baseI = this.#slugICount;
+			// Single-face run with per-glyph clipping (zero SlugMeshBuilder / zero allocations).
+			this.#reserveSlug(span * Math.max(4, face.maxGlyphVerts), span * Math.max(6, face.maxGlyphIndices));
 			const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
-			const emPts = info.emPts, norms = info.normals;
-			const emOrigX = info.emOrigX, emOrigY = info.emOrigY;
-			const bScaleX = info.bScaleX, bScaleY = info.bScaleY, bOffX = info.bOffX, bOffY = info.bOffY;
-			const glyphLoc = info.glyphLoc, bandMaxFlags = info.bandMaxFlags;
-			const colU32 = rgba >>> 0;
+			const startV = this.#slugVCount, startI = this.#slugICount;
+			let curV = startV, curI = startI, prims = 0, allCut = 0;
+			let bx0 = this.#bx0, by0 = this.#by0, bx1 = this.#bx1, by1 = this.#by1;
 
-			for (let v = 0; v < nVerts; v++) {
-				const ex = emPts[v * 2], ey = emPts[v * 2 + 1];
-				const w = (baseV + v) * SLUG_VERTEX_WORDS;
-				F[w] = gx + fontSizePx * ex;
-				F[w + 1] = baselineY - fontSizePx * ey;
-				F[w + 2] = norms[v * 2];
-				F[w + 3] = norms[v * 2 + 1];
-				F[w + 4] = ex - emOrigX;
-				F[w + 5] = ey - emOrigY;
-				U[w + 6] = glyphLoc;
-				U[w + 7] = bandMaxFlags;
-				F[w + 8] = invS;
-				F[w + 9] = 0;
-				F[w + 10] = 0;
-				F[w + 11] = invNegS;
-				F[w + 12] = bScaleX;
-				F[w + 13] = bScaleY;
-				F[w + 14] = bOffX;
-				F[w + 15] = bOffY;
-				U[w + 16] = colU32;
+			for (let i = first; i < last; i++) {
+				const gid = gids[i];
+				if (gid < 0) continue;
+				let info = renderInfo[gid];
+				if (info === undefined) info = face.glyphInfo(gid);
+				if (!info) continue;
+
+				const gx = px + pensEm[i] * fontSizePx;
+				const ox0 = gx + info.minX * fontSizePx, ox1 = gx + info.maxX * fontSizePx;
+				const oy0 = baselineY - info.maxY * fontSizePx, oy1 = baselineY - info.minY * fontSizePx;
+				const cut = (ox0 < cx0 ? 1 : 0) | (oy0 < cy0 ? 2 : 0) | (ox1 > cx1 ? 4 : 0) | (oy1 > cy1 ? 8 : 0);
+
+				const bScaleX = info.bScaleX, bScaleY = info.bScaleY, bOffX = info.bOffX, bOffY = info.bOffY;
+				const glyphLoc = info.glyphLoc, bandMaxFlags = info.bandMaxFlags;
+				let w = curV * SLUG_VERTEX_WORDS;
+
+				if (cut) {
+					allCut |= cut;
+					if (ox1 <= cx0 || oy1 <= cy0 || ox0 >= cx1 || oy0 >= cy1) continue;
+					let sx0, ex0, mL, sx1, ex1, mR, syTop, ey1, mT, syBot, ey0, mB;
+					if (ox0 < cx0) { sx0 = cx0; ex0 = (cx0 - gx) * invS; mL = 0; }
+					else { sx0 = ox0; ex0 = info.minX; mL = 1; }
+					if (ox1 > cx1) { sx1 = cx1; ex1 = (cx1 - gx) * invS; mR = 0; }
+					else { sx1 = ox1; ex1 = info.maxX; mR = 1; }
+					if (oy0 < cy0) { syTop = cy0; ey1 = (baselineY - cy0) * invS; mT = 0; }
+					else { syTop = oy0; ey1 = info.maxY; mT = 1; }
+					if (oy1 > cy1) { syBot = cy1; ey0 = (baselineY - cy1) * invS; mB = 0; }
+					else { syBot = oy1; ey0 = info.minY; mB = 1; }
+
+					const rx0 = ex0 - info.emOrigX, rx1 = ex1 - info.emOrigX;
+					const ry0 = ey0 - info.emOrigY, ry1 = ey1 - info.emOrigY;
+
+					F[w] = sx0; F[w + 1] = syBot; F[w + 2] = -mL; F[w + 3] = mB;
+					F[w + 4] = rx0; F[w + 5] = ry0; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+					F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+					F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+					U[w + 16] = colU32;
+
+					w += SLUG_VERTEX_WORDS;
+					F[w] = sx1; F[w + 1] = syBot; F[w + 2] = mR; F[w + 3] = mB;
+					F[w + 4] = rx1; F[w + 5] = ry0; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+					F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+					F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+					U[w + 16] = colU32;
+
+					w += SLUG_VERTEX_WORDS;
+					F[w] = sx1; F[w + 1] = syTop; F[w + 2] = mR; F[w + 3] = -mT;
+					F[w + 4] = rx1; F[w + 5] = ry1; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+					F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+					F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+					U[w + 16] = colU32;
+
+					w += SLUG_VERTEX_WORDS;
+					F[w] = sx0; F[w + 1] = syTop; F[w + 2] = -mL; F[w + 3] = -mT;
+					F[w + 4] = rx0; F[w + 5] = ry1; U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+					F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+					F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+					U[w + 16] = colU32;
+
+					I[curI] = curV; I[curI + 1] = curV + 1; I[curI + 2] = curV + 2;
+					I[curI + 3] = curV; I[curI + 4] = curV + 2; I[curI + 5] = curV + 3;
+					curV += 4;
+					curI += 6;
+					if (sx0 < bx0) bx0 = sx0;
+					if (syTop < by0) by0 = syTop;
+					if (sx1 > bx1) bx1 = sx1;
+					if (syBot > by1) by1 = syBot;
+				} else {
+					const verts = info.verts, nVerts = info.nVerts, tri = info.tri;
+					if (nVerts === 4) {
+						F[w] = gx + fontSizePx * verts[0]; F[w + 1] = baselineY - fontSizePx * verts[1];
+						F[w + 2] = verts[2]; F[w + 3] = verts[3]; F[w + 4] = verts[4]; F[w + 5] = verts[5];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[6]; F[w + 1] = baselineY - fontSizePx * verts[7];
+						F[w + 2] = verts[8]; F[w + 3] = verts[9]; F[w + 4] = verts[10]; F[w + 5] = verts[11];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[12]; F[w + 1] = baselineY - fontSizePx * verts[13];
+						F[w + 2] = verts[14]; F[w + 3] = verts[15]; F[w + 4] = verts[16]; F[w + 5] = verts[17];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[18]; F[w + 1] = baselineY - fontSizePx * verts[19];
+						F[w + 2] = verts[20]; F[w + 3] = verts[21]; F[w + 4] = verts[22]; F[w + 5] = verts[23];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						I[curI] = curV + tri[0]; I[curI + 1] = curV + tri[1]; I[curI + 2] = curV + tri[2];
+						I[curI + 3] = curV + tri[3]; I[curI + 4] = curV + tri[4]; I[curI + 5] = curV + tri[5];
+						curV += 4;
+						curI += 6;
+					} else if (nVerts === 3) {
+						F[w] = gx + fontSizePx * verts[0]; F[w + 1] = baselineY - fontSizePx * verts[1];
+						F[w + 2] = verts[2]; F[w + 3] = verts[3]; F[w + 4] = verts[4]; F[w + 5] = verts[5];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[6]; F[w + 1] = baselineY - fontSizePx * verts[7];
+						F[w + 2] = verts[8]; F[w + 3] = verts[9]; F[w + 4] = verts[10]; F[w + 5] = verts[11];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						w += SLUG_VERTEX_WORDS;
+						F[w] = gx + fontSizePx * verts[12]; F[w + 1] = baselineY - fontSizePx * verts[13];
+						F[w + 2] = verts[14]; F[w + 3] = verts[15]; F[w + 4] = verts[16]; F[w + 5] = verts[17];
+						U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+						F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+						F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+						U[w + 16] = colU32;
+
+						I[curI] = curV + tri[0]; I[curI + 1] = curV + tri[1]; I[curI + 2] = curV + tri[2];
+						curV += 3;
+						curI += 3;
+					} else {
+						for (let v = 0, o = 0; v < nVerts; v++, o += 6, w += SLUG_VERTEX_WORDS) {
+							F[w] = gx + fontSizePx * verts[o]; F[w + 1] = baselineY - fontSizePx * verts[o + 1];
+							F[w + 2] = verts[o + 2]; F[w + 3] = verts[o + 3]; F[w + 4] = verts[o + 4]; F[w + 5] = verts[o + 5];
+							U[w + 6] = glyphLoc; U[w + 7] = bandMaxFlags;
+							F[w + 8] = invS; F[w + 9] = 0; F[w + 10] = 0; F[w + 11] = invNegS;
+							F[w + 12] = bScaleX; F[w + 13] = bScaleY; F[w + 14] = bOffX; F[w + 15] = bOffY;
+							U[w + 16] = colU32;
+						}
+						const iLen = tri.length;
+						for (let k = 0; k < iLen; k++) I[curI + k] = curV + tri[k];
+						curV += nVerts;
+						curI += iLen;
+					}
+					if (ox0 < bx0) bx0 = ox0;
+					if (ox1 > bx1) bx1 = ox1;
+					if (oy0 < by0) by0 = oy0;
+					if (oy1 > by1) by1 = oy1;
+				}
+				prims++;
 			}
-			for (let k = 0; k < iCount; k++) I[baseI + k] = baseV + tri[k];
 
-			let gFlags = 0;
-			if (info.shaderFlags & GlyphShaderFlags.Linear) gFlags |= ShaderFlags.Linear;
-			if (info.shaderFlags & GlyphShaderFlags.EvenOdd) gFlags |= ShaderFlags.EvenOdd;
-			if (info.shaderFlags >>> GlyphShaderFlags.GradientShift) gFlags |= ShaderFlags.Gradient;
-			if (info.glyph.isMulticolor) gFlags |= ShaderFlags.Multicolor;
-			this.#appendSlug(gFace.font, this.#textShaderFlags(gFlags, font, gFace), null, nVerts, iCount);
+			if (allCut) this.#noteCut(allCut, cx0, cy0, cx1, cy1);
+			if (curV > startV) {
+				this.#appendSlug(face.font, runFlags, null, curV - startV, curI - startI);
+				this.#bx0 = bx0; this.#by0 = by0; this.#bx1 = bx1; this.#by1 = by1;
+				this.#primCount += prims;
+			}
+			return;
+		}
 
-			if (ox0 < this.#bx0) this.#bx0 = ox0;
-			if (ox1 > this.#bx1) this.#bx1 = ox1;
-			if (oy0 < this.#by0) this.#by0 = oy0;
-			if (oy1 > this.#by1) this.#by1 = oy1;
-			this.#primCount++;
-		};
-
+		// General multi-face / COLR / mixed-flag fallback path (zero per-glyph closures).
+		const faces = shape.faces;
 		const alphaScale = (c >>> 24) / 255;
 		for (let i = first; i < last; i++) {
 			const gid = gids[i];
 			if (gid < 0) continue;
 			const gFace = faces[i];
 			const gx = px + pensEm[i] * fontSizePx;
-			const layers = gFace.colorLayers(gid);
+			const faceBaseFlags = gFace === face
+				? primaryFlags
+				: (ShaderFlags.Super | ((baseLinearWeight || (font.bold && (gFace.font.metrics.weightClass ?? 400) < 600)) ? ShaderFlags.Weight : 0));
+			const layers = gFace.hasColorLayers ? gFace.colorLayers(gid) : null;
 			if (layers) {
 				for (let l = 0; l < layers.length; l++) {
 					const layer = layers[l], lc = layer.color;
+					const info = gFace.glyphInfo(layer.glyphIndex);
+					if (!info) continue;
 					const lr = Math.round(lc.r * 255), lg = Math.round(lc.g * 255), lb = Math.round(lc.b * 255), la = Math.round(lc.a * alphaScale * 255);
 					const lRgba = ((la << 24) | (lb << 16) | (lg << 8) | lr) >>> 0;
-					emitOne(gFace, layer.glyphIndex, gx, lRgba, true);
+					this.#emitOneGlyph(gFace, info, gx, baselineY, fontSizePx, invS, invNegS, lRgba, cx0, cy0, cx1, cy1, (faceBaseFlags | info.meshShaderFlags) & 0xff);
 				}
 			} else {
-				emitOne(gFace, gid, gx, c, false);
+				const info = gFace.glyphInfo(gid);
+				if (!info) continue;
+				this.#emitOneGlyph(gFace, info, gx, baselineY, fontSizePx, invS, invNegS, colU32, cx0, cy0, cx1, cy1, (faceBaseFlags | info.meshShaderFlags) & 0xff);
 			}
 		}
 	}
@@ -2039,6 +2573,7 @@ export class WebGPURenderer extends Renderer {
 		this.#textures.clear();
 		for (const page of this.#pages) page.texture.destroy();
 		this.#shapeCache.destroy();
+		this.#fontGpu.clear();
 		this.#slug?.destroy();
 		this.#gpuBuffer?.destroy();
 		this.#mainView.buffer.destroy();

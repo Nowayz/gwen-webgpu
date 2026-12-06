@@ -477,7 +477,7 @@ export class LayoutTile extends Base {
 		this.invalidate();
 	}
 	postLayout(_skin) {
-		const b = this._innerBounds, t = this._tile;
+		const b = this.innerBounds, t = this._tile;
 		let x = b.x, y = b.y;
 		for (const child of this.children) {
 			if (child.dock !== Pos.None) continue;

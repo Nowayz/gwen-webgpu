@@ -236,16 +236,28 @@ export class CodeEditor extends VirtualList {
 
 	get text() { return this._lines.join('\n'); }
 	set text(text) {
-		this._lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+		const raw = typeof text === 'string' ? text : String(text ?? '');
+		const lines = (raw.indexOf('\r') >= 0 ? raw.replace(/\r\n?/g, '\n') : raw).split('\n');
+		this._lines = lines;
 		this._caret = { line: 0, col: 0 };
 		this._anchor = { line: 0, col: 0 };
 		this._undo = [];
 		this._redo = [];
 		this._states = [];
 		this._valid = 0;
-		this._longest = 0;
-		for (const line of this._lines) this.#noteLength(line);
-		this.rowCount = this._lines.length;
+		let longest = 0;
+		const tabExtra = this.tabSize - 1;
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i];
+			let n = line.length;
+			if (n + 64 <= longest) continue;
+			if (n > 0 && line.charCodeAt(0) === 9) {
+				for (let j = 0; j < n && line.charCodeAt(j) === 9; j++) n += tabExtra;
+			}
+			if (n > longest) longest = n;
+		}
+		this._longest = longest;
+		this.rowCount = lines.length;
 		this.refresh();
 		this.scrollY = 0;
 		this.onTextChanged.call(this, {});

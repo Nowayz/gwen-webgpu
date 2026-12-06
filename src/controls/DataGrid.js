@@ -7,7 +7,10 @@ import { Base } from './Base.js';
 import { Label } from './Label.js';
 import { VirtualList } from './VirtualList.js';
 import { fitText } from './Text.js';
-import { sortKey, keyCompare, sortStrings, radixSortNumbers, reverseStable } from '../core/Sort.js';
+import {
+	sortKey, keyCompare, sortStrings, radixSortNumbers, reverseStable,
+	createPackedAscii, appendPackedAscii, unpackAsciiKeys, sortPackedAscii, equalPackedAscii, comparePackedToString,
+} from '../core/Sort.js';
 
 const RESIZE_ZONE = 4;
 const CELL_PADDING = 4;
@@ -677,33 +680,67 @@ export class DataGrid extends Base {
 	#sorted(list, count, column, dir) {
 		const ci = this._columns.indexOf(column), custom = column.compare;
 		const cache = !list && this._sortCache?.column === column && this._sortCache.count === count ? this._sortCache : null;
-		let numeric = cache?.numeric ?? null, keys = cache?.keys ?? null, text = cache?.text ?? !custom;
-		if (!cache) {
-			// Numbers until something else turns up; then keys of any kind, from the start.
-			numeric = custom ? null : new Float64Array(count);
-			for (let p = 0; p < count; p++) {
-				const v = column.value(this.#handle(list ? list[p] : p), ci);
-				if (numeric) {
-					if (typeof v === 'number') { numeric[p] = v; continue; }
+		let numeric = cache?.numeric ?? null, packed = cache?.packed ?? null, keys = cache?.keys ?? null, text = cache?.text ?? !custom;
+		if (!cache && count > 0) {
+			const rows = this._rows, get = column.get, src = column.source, colKey = column.key;
+			const plainKey = !custom && !list && !get && !src && colKey !== undefined && rows !== null
+				&& (rows[0] == null || typeof rows[0].getText !== 'function');
+			if (plainKey) {
+				const v0 = rows[0] != null ? rows[0][colKey] : '';
+				if (typeof v0 === 'number') {
+					numeric = new Float64Array(count);
+					const done = extractNumericByKey(rows, colKey, count, numeric);
+					if (done < count) {
+						keys = new Array(count);
+						for (let q = 0; q < done; q++) keys[q] = numeric[q];
+						numeric = null;
+						text = false;
+						for (let p = done; p < count; p++) keys[p] = sortKey(column.value(rows[p], ci));
+					}
+				} else if (typeof v0 === 'string' || v0 == null) {
+					const est = Math.min(64, (v0 ? v0.length : 0) + 6);
+					packed = createPackedAscii(count, count * est);
+					const done = extractPackedAsciiByKey(rows, colKey, count, packed);
+					if (done < count) {
+						keys = unpackAsciiKeys(packed, count);
+						packed = null;
+						for (let p = done; p < count; p++) {
+							const k = keys[p] = sortKey(column.value(rows[p], ci));
+							if (text && typeof k !== 'string') text = false;
+						}
+					}
+				} else {
 					keys = new Array(count);
-					for (let q = 0; q < p; q++) keys[q] = numeric[q];
-					numeric = null;
-					if (p) text = false;
+					for (let p = 0; p < count; p++) {
+						const k = keys[p] = sortKey(column.value(rows[p], ci));
+						if (text && typeof k !== 'string') text = false;
+					}
 				}
-				const key = keys[p] = custom ? v : sortKey(v);
-				if (text && typeof key !== 'string') text = false;
+			} else {
+				const res = extractGeneralKeys(this._rows, list, count, column, ci, custom);
+				numeric = res.numeric;
+				packed = res.packed;
+				keys = res.keys;
+				text = res.text;
 			}
-			if (numeric === null && keys === null) keys = [];
-			if (!list) this._sortCache = { column, count, numeric, keys, text };
+			if (!list) this._sortCache = { column, count, numeric, packed, keys, text };
+		} else if (!cache) {
+			keys = [];
 		}
 		const perm = new Uint32Array(count);
-		for (let p = 0; p < count; p++) perm[p] = p;
-		if (numeric) radixSortNumbers(perm, numeric.subarray(0, count), dir < 0);
-		else if (custom) perm.sort((a, b) => custom(keys[a], keys[b]) * dir || a - b);
-		else if (text) {
-			sortStrings(perm, keys);
-			if (dir < 0) reverseStable(perm, (a, b) => keys[a] === keys[b]);
-		} else perm.sort((a, b) => keyCompare(keys[a], keys[b]) * dir || a - b);
+		if (numeric) {
+			radixSortNumbers(perm, numeric.subarray(0, count), dir < 0, true);
+		} else if (packed) {
+			sortPackedAscii(perm, packed, true);
+			if (dir < 0) reverseStable(perm, (a, b) => equalPackedAscii(packed, a, b));
+		} else {
+			for (let p = 0; p < count; p++) perm[p] = p;
+			if (custom) perm.sort((a, b) => custom(keys[a], keys[b]) * dir || a - b);
+			else if (text) {
+				sortStrings(perm, keys);
+				if (dir < 0) reverseStable(perm, (a, b) => keys[a] === keys[b]);
+			} else perm.sort((a, b) => keyCompare(keys[a], keys[b]) * dir || a - b);
+		}
 		if (list) for (let p = 0; p < count; p++) perm[p] = list[perm[p]];
 		return perm;
 	}
@@ -712,8 +749,9 @@ export class DataGrid extends Base {
 	#flip() {
 		const cache = this._sortCache, order = this._order;
 		if (this._viewDirty || !order || !cache || cache.column !== this._sortColumn || cache.count !== order.length) return false;
-		const { numeric, keys } = cache, custom = cache.column.compare;
+		const { numeric, packed, keys } = cache, custom = cache.column.compare;
 		reverseStable(order, numeric ? (a, b) => numeric[a] === numeric[b] || (numeric[a] !== numeric[a] && numeric[b] !== numeric[b])
+			: packed ? (a, b) => equalPackedAscii(packed, a, b)
 			: custom ? (a, b) => custom(keys[a], keys[b]) === 0 : (a, b) => keys[a] === keys[b]);
 		return true;
 	}
@@ -753,19 +791,37 @@ export class DataGrid extends Base {
 			if (cache.numeric) {
 				if (source >= cache.numeric.length) cache.numeric = grow(cache.numeric, source + 1);
 				cache.numeric[source] = value;
+			} else if (cache.packed) {
+				if ((typeof value === 'string' || value == null) && source === cache.packed.count && appendPackedAscii(cache.packed, value ?? '')) {
+					// Appended cleanly to packed ASCII buffer.
+				} else {
+					cache.keys = unpackAsciiKeys(cache.packed, source + 1);
+					cache.packed = null;
+					cache.keys[source] = key;
+					if (cache.text && typeof key !== 'string') cache.text = false;
+				}
 			} else {
 				cache.keys[source] = key;
 				if (cache.text && typeof key !== 'string') cache.text = false;
 			}
 			cache.count = source + 1;
 		}
-		const keyOf = cache ? (cache.numeric ? s => cache.numeric[s] : s => cache.keys[s])
-			: s => { const v = column.value(this._rows[s], ci); return custom ? v : sortKey(v); };
-		const compare = custom ?? keyCompare, order = this._order, count = this._count;
+		const order = this._order, count = this._count;
 		let lo = 0, hi = count;
-		while (lo < hi) {
-			const mid = (lo + hi) >> 1;
-			if (compare(keyOf(order[mid]), key) * dir <= 0) lo = mid + 1; else hi = mid;
+		if (cache?.packed) {
+			const packed = cache.packed;
+			while (lo < hi) {
+				const mid = (lo + hi) >> 1;
+				if (comparePackedToString(packed, order[mid], key) * dir <= 0) lo = mid + 1; else hi = mid;
+			}
+		} else {
+			const keyOf = cache ? (cache.numeric ? s => cache.numeric[s] : s => cache.keys[s])
+				: s => { const v = column.value(this._rows[s], ci); return custom ? v : sortKey(v); };
+			const compare = custom ?? keyCompare;
+			while (lo < hi) {
+				const mid = (lo + hi) >> 1;
+				if (compare(keyOf(order[mid]), key) * dir <= 0) lo = mid + 1; else hi = mid;
+			}
 		}
 		// One longer: in the same memory while there is room behind it, else in half as much again.
 		const room = order.byteOffset + (count + 1) * 4 <= order.buffer.byteLength;
@@ -807,41 +863,110 @@ export class DataGrid extends Base {
 	}
 
 	#startFilter() {
-		const f = this._filter, columns = this._columns;
-		let test, needle = null, source = null, total = this._n;
+		const f = this._filter, columns = this._columns, rows = this._rows;
+		let test, needle = null, source = null, total = this._n, fast = null;
 		if (typeof f === 'function') {
 			test = f;
 		} else {
 			needle = String(f).toLowerCase();
+			const ascii = /^[\x20-\x7e]*$/.test(needle);
+			// ASCII needles without letters are case-invariant, so String.includes avoids RegExp dispatch.
+			const exact = ascii && !/[a-z]/.test(needle) ? needle : null;
 			// Plain letters are looked for without making a lower-case copy of every cell.
-			const plain = /^[\x20-\x7e]*$/.test(needle) ? new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
-			test = plain
-				? row => { for (let i = 0; i < columns.length; i++) if (plain.test(columns[i].text(row, i))) return true; return false; }
-				: row => columns.some((c, i) => c.text(row, i).toLowerCase().includes(needle));
+			const plain = ascii && !exact ? new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+			// Any character outside [0-9.-+einfitya] can never appear in String(number), so unformatted numeric cells skip stringification.
+			const canMatchNum = /^[0-9.\-+einfitya]*$/.test(needle);
+			if (ascii) {
+				// Narrow fast paths for the two dominant layouts (plain-object rows by key, and single-column model).
+				if (rows && columns.length > 0 && columns.every(c => !c.get && !c.source && c.key !== undefined)) {
+					const first = rows.length ? rows[0] : null;
+					if (first == null || typeof first.getText !== 'function') {
+						const plainKeys = [], fmtKeys = [], fmtFns = [];
+						for (let i = 0; i < columns.length; i++) {
+							const c = columns[i];
+							if (c.format) { fmtKeys.push(c.key); fmtFns.push(c.format); }
+							else plainKeys.push(c.key);
+						}
+						fast = { kind: exact ? 4 : 1, plainKeys, fmtKeys, fmtFns, plain, exact, canMatchNum };
+					}
+				} else if (!rows && columns.length === 1 && !columns[0].get && !columns[0].format && columns[0].source) {
+					fast = { kind: exact ? 3 : 2, src: columns[0].source, col: columns[0], plain, exact, canMatchNum };
+				}
+				if (exact) {
+					test = row => {
+						for (let i = 0; i < columns.length; i++) {
+							const c = columns[i], v = c.value(row, i);
+							if (c.format) {
+								const t = c.format(v, row);
+								if (t != null && (typeof t === 'string' ? t : String(t)).includes(exact)) return true;
+							} else if (typeof v === 'string') {
+								if (v.includes(exact)) return true;
+							} else if (typeof v === 'number') {
+								if (canMatchNum && String(v).includes(exact)) return true;
+							} else if (v != null && String(v).includes(exact)) {
+								return true;
+							}
+						}
+						return false;
+					};
+				} else {
+					test = row => {
+						for (let i = 0; i < columns.length; i++) {
+							const c = columns[i], v = c.value(row, i);
+							if (c.format) {
+								const t = c.format(v, row);
+								if (t != null && plain.test(typeof t === 'string' ? t : String(t))) return true;
+							} else if (typeof v === 'string') {
+								if (plain.test(v)) return true;
+							} else if (typeof v === 'number') {
+								if (canMatchNum && plain.test(String(v))) return true;
+							} else if (v != null && plain.test(String(v))) {
+								return true;
+							}
+						}
+						return false;
+					};
+				}
+			} else {
+				test = row => columns.some((c, i) => c.text(row, i).toLowerCase().includes(needle));
+			}
 			// A row that did not contain "sha" does not contain "shad".
 			const last = this._lastMatch;
 			if (last && needle.includes(last.needle)) { source = last.out; total = last.count; }
 		}
-		return { test, needle, source, total, pos: 0, out: new Uint32Array(Math.min(total, 1024) || 1), count: 0, done: false };
+		return { test, needle, fast, source, total, pos: 0, out: new Uint32Array(Math.min(total, 1024) || 1), count: 0, done: false };
 	}
 
 	/** Works through the filter for `budget` milliseconds, or to the end. */
 	#runFilter(job, budget) {
-		const rows = this._rows, start = performance.now(), { test, source } = job;
+		const rows = this._rows, start = performance.now(), { test, source, fast, total } = job;
 		let { pos, count, out } = job;
-		while (pos < job.total) {
-			const end = Math.min(job.total, pos + 4096);
+		while (pos < total) {
+			const end = Math.min(total, pos + 4096);
 			if (count + (end - pos) > out.length) out = grow(out, count + (end - pos));
-			for (; pos < end; pos++) {
-				const s = source ? source[pos] : pos;
-				if (test(rows ? rows[s] : s)) out[count++] = s;
+			if (fast) {
+				if (fast.kind === 1) {
+					count = filterPlainKeyRows(rows, source, fast.plainKeys, fast.fmtKeys, fast.fmtFns, fast.plain, fast.canMatchNum, out, count, pos, end);
+				} else if (fast.kind === 2) {
+					count = filterSingleSource(source, fast.src, fast.col, fast.plain, fast.canMatchNum, out, count, pos, end);
+				} else if (fast.kind === 3) {
+					count = filterSingleSourceExact(source, fast.src, fast.col, fast.exact, fast.canMatchNum, out, count, pos, end);
+				} else {
+					count = filterPlainKeyRowsExact(rows, source, fast.plainKeys, fast.fmtKeys, fast.fmtFns, fast.exact, fast.canMatchNum, out, count, pos, end);
+				}
+				pos = end;
+			} else {
+				for (; pos < end; pos++) {
+					const s = source ? source[pos] : pos;
+					if (test(rows ? rows[s] : s)) out[count++] = s;
+				}
 			}
 			if (budget !== Infinity && performance.now() - start >= budget) break;
 		}
 		job.pos = pos;
 		job.count = count;
 		job.out = out;
-		job.done = pos >= job.total;
+		job.done = pos >= total;
 	}
 
 	/** Comes back every frame until the filter is through. */
@@ -979,9 +1104,41 @@ export class DataGrid extends Base {
 		// Jump to the next row whose first column starts with the letter. It looks a long way,
 		// not all the way: a key must not take a second because nothing in a million rows starts with it.
 		const lower = char.toLowerCase(), n = this.rowCount, reach = Math.min(n, TYPE_AHEAD_ROWS);
+		const col = this._columns[0];
+		if (!col || !reach) return true;
+		const rows = this._rows, order = this._order, start = Math.max(0, this._cursor);
+		const get = col.get, src = col.source, colKey = col.key, fmt = col.format;
+		const directKey = !get && !src && colKey !== undefined;
+		const singleAscii = lower.length === 1 && lower.charCodeAt(0) < 128;
+		const loCode = singleAscii ? lower.charCodeAt(0) : -1;
+		const hiCode = loCode >= 97 && loCode <= 122 ? loCode - 32 : loCode;
+		const canNumStart = !singleAscii || (loCode >= 48 && loCode <= 57) || loCode === 45 || loCode === 105 || loCode === 110;
 		for (let k = 1; k <= reach; k++) {
-			const i = (Math.max(0, this._cursor) + k) % n;
-			if (this.cellText(this.getRow(i), 0).toLowerCase().startsWith(lower)) return this.#moveCursor(i);
+			const i = (start + k) % n;
+			const idx = order ? order[i] : i;
+			const row = rows ? rows[idx] : idx;
+			let v;
+			if (directKey) v = row != null ? (row.getText === undefined ? row[colKey] : row.getText(0)) : '';
+			else if (get) v = get(row);
+			else if (src) v = src(row, col, 0);
+			else v = col.value(row, 0);
+			if (fmt) {
+				const t = fmt(v, row);
+				if (t != null) {
+					const s = typeof t === 'string' ? t : String(t);
+					if (singleAscii ? (s.length > 0 && (s.charCodeAt(0) === loCode || s.charCodeAt(0) === hiCode)) : s.toLowerCase().startsWith(lower)) return this.#moveCursor(i);
+				}
+			} else if (typeof v === 'string') {
+				if (singleAscii ? (v.length > 0 && (v.charCodeAt(0) === loCode || v.charCodeAt(0) === hiCode)) : v.toLowerCase().startsWith(lower)) return this.#moveCursor(i);
+			} else if (typeof v === 'number') {
+				if (canNumStart) {
+					const s = String(v);
+					if (singleAscii ? (s.charCodeAt(0) === loCode || s.charCodeAt(0) === hiCode) : s.toLowerCase().startsWith(lower)) return this.#moveCursor(i);
+				}
+			} else if (v != null) {
+				const s = String(v);
+				if (singleAscii ? (s.length > 0 && (s.charCodeAt(0) === loCode || s.charCodeAt(0) === hiCode)) : s.toLowerCase().startsWith(lower)) return this.#moveCursor(i);
+			}
 		}
 		return true;
 	}
@@ -1049,6 +1206,135 @@ export class DataGrid extends Base {
 		}
 		drawCells(skin, row, this._columns, item, font, row.selected ? skin.colors.selectionText : this.textColor ?? skin.colors.label.default);
 	}
+}
+
+/** Small, OSR-friendly numeric extraction loop for plain-object rows. Returns index of first non-number (or `count`). */
+function extractNumericByKey(rows, key, count, out) {
+	for (let p = 0; p < count; p++) {
+		const row = rows[p];
+		if (row == null) return p;
+		const v = row[key];
+		if (typeof v !== 'number') return p;
+		out[p] = v;
+	}
+	return count;
+}
+
+/** Small, OSR-friendly pure-ASCII natural-key packing loop for plain-object rows. Returns index of first fallback (or `count`). */
+function extractPackedAsciiByKey(rows, key, count, packed) {
+	for (let p = 0; p < count; p++) {
+		const row = rows[p];
+		const v = row != null ? row[key] : '';
+		if (typeof v === 'string') {
+			if (!appendPackedAscii(packed, v)) return p;
+		} else if (v == null) {
+			appendPackedAscii(packed, '');
+		} else {
+			return p;
+		}
+	}
+	return count;
+}
+
+/** General sort-key extractor for filtered lists, models, getters, custom comparators, and ListBoxRows. */
+function extractGeneralKeys(rows, list, count, column, ci, custom) {
+	if (custom) {
+		const keys = new Array(count);
+		for (let p = 0; p < count; p++) {
+			const idx = list ? list[p] : p;
+			keys[p] = column.value(rows ? rows[idx] : idx, ci);
+		}
+		return { numeric: null, packed: null, keys, text: false };
+	}
+	let numeric = new Float64Array(count), keys = null, text = true;
+	for (let p = 0; p < count; p++) {
+		const idx = list ? list[p] : p;
+		const v = column.value(rows ? rows[idx] : idx, ci);
+		if (numeric) {
+			if (typeof v === 'number') { numeric[p] = v; continue; }
+			keys = new Array(count);
+			for (let q = 0; q < p; q++) keys[q] = numeric[q];
+			numeric = null;
+			if (p) text = false;
+		}
+		const k = keys[p] = sortKey(v);
+		if (text && typeof k !== 'string') text = false;
+	}
+	return { numeric, packed: null, keys, text };
+}
+
+/** Small, OSR-friendly plain-ASCII filter loop for plain-object rows keyed by column name. */
+function filterPlainKeyRows(rows, source, plainKeys, fmtKeys, fmtFns, plain, canMatchNum, out, count, pos, end) {
+	const nk = plainKeys.length, nf = fmtKeys.length;
+	for (; pos < end; pos++) {
+		const s = source ? source[pos] : pos;
+		const row = rows[s];
+		if (row == null) continue;
+		let hit = false;
+		for (let i = 0; i < nk; i++) {
+			const v = row[plainKeys[i]];
+			if (typeof v === 'string') { if (plain.test(v)) { hit = true; break; } }
+			else if (typeof v === 'number') { if (canMatchNum && plain.test(String(v))) { hit = true; break; } }
+			else if (v != null && plain.test(String(v))) { hit = true; break; }
+		}
+		if (!hit && nf) {
+			for (let i = 0; i < nf; i++) {
+				const t = fmtFns[i](row[fmtKeys[i]], row);
+				if (t != null && plain.test(typeof t === 'string' ? t : String(t))) { hit = true; break; }
+			}
+		}
+		if (hit) out[count++] = s;
+	}
+	return count;
+}
+
+/** Small, OSR-friendly plain-ASCII filter loop for single-column model sources (e.g. DropDown). */
+function filterSingleSource(source, src, col, plain, canMatchNum, out, count, pos, end) {
+	for (; pos < end; pos++) {
+		const s = source ? source[pos] : pos;
+		const v = src(s, col, 0);
+		if (typeof v === 'string') { if (plain.test(v)) out[count++] = s; }
+		else if (typeof v === 'number') { if (canMatchNum && plain.test(String(v))) out[count++] = s; }
+		else if (v != null && plain.test(String(v))) out[count++] = s;
+	}
+	return count;
+}
+
+/** Case-invariant ASCII (no letters) filter loop for single-column model sources. */
+function filterSingleSourceExact(source, src, col, exact, canMatchNum, out, count, pos, end) {
+	for (; pos < end; pos++) {
+		const s = source ? source[pos] : pos;
+		const v = src(s, col, 0);
+		if (typeof v === 'string') { if (v.includes(exact)) out[count++] = s; }
+		else if (typeof v === 'number') { if (canMatchNum && String(v).includes(exact)) out[count++] = s; }
+		else if (v != null && String(v).includes(exact)) out[count++] = s;
+	}
+	return count;
+}
+
+/** Case-invariant ASCII (no letters) filter loop for plain-object rows keyed by column name. */
+function filterPlainKeyRowsExact(rows, source, plainKeys, fmtKeys, fmtFns, exact, canMatchNum, out, count, pos, end) {
+	const nk = plainKeys.length, nf = fmtKeys.length;
+	for (; pos < end; pos++) {
+		const s = source ? source[pos] : pos;
+		const row = rows[s];
+		if (row == null) continue;
+		let hit = false;
+		for (let i = 0; i < nk; i++) {
+			const v = row[plainKeys[i]];
+			if (typeof v === 'string') { if (v.includes(exact)) { hit = true; break; } }
+			else if (typeof v === 'number') { if (canMatchNum && String(v).includes(exact)) { hit = true; break; } }
+			else if (v != null && String(v).includes(exact)) { hit = true; break; }
+		}
+		if (!hit && nf) {
+			for (let i = 0; i < nf; i++) {
+				const t = fmtFns[i](row[fmtKeys[i]], row);
+				if (t != null && (typeof t === 'string' ? t : String(t)).includes(exact)) { hit = true; break; }
+			}
+		}
+		if (hit) out[count++] = s;
+	}
+	return count;
 }
 
 /** A copy of a typed array with room for at least `size` entries (half as much again, so that growing by one is cheap). */

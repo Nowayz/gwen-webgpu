@@ -249,12 +249,20 @@ export class TreeView extends VirtualList {
 	}
 
 	expandAll() {
-		const model = this.model, stack = [this._rootNode];
+		const model = this.model, hasChildren = model.hasChildren, getChildren = model.children;
+		const expanded = this._expanded, isNodeModel = this._rootNode instanceof TreeViewNode;
+		const stack = [this._rootNode];
 		while (stack.length) {
 			const n = stack.pop();
-			if (!model.hasChildren(n)) continue;
-			this.#setExpanded(n, true);
-			for (const c of this._children(n)) stack.push(c);
+			if (!hasChildren(n)) continue;
+			if (isNodeModel && n instanceof TreeViewNode) n.expanded = true;
+			expanded.add(n);
+			const kids = getChildren(n);
+			if (!kids) continue;
+			for (let i = 0; i < kids.length; i++) {
+				const c = kids[i];
+				if (hasChildren(c)) stack.push(c);
+			}
 		}
 		this.refresh();
 	}
@@ -340,18 +348,38 @@ export class TreeView extends VirtualList {
 
 	/** Appends the rows under `start` (not `start` itself), which is at `depth` - 1, to `nodes` and `meta`. */
 	#walk(start, depth, nodes, meta) {
-		const model = this.model;
+		const model = this.model, hasChildren = model.hasChildren;
+		const expanded = this._expanded, root = this._rootNode;
+		const isNodeModel = root instanceof TreeViewNode;
 		// The lists being gone through, innermost last, and how far each has got. No recursion:
 		// a tree may be deeper than the stack.
 		const lists = [this._children(start)], at = [0];
 		while (lists.length) {
-			const top = lists.length - 1, list = lists[top], i = at[top];
-			if (i >= list.length) { lists.pop(); at.pop(); continue; }
-			at[top] = i + 1;
-			const node = list[i], has = !!model.hasChildren(node), open = has && this.isExpanded(node);
-			nodes.push(node);
-			meta.push(((depth + top) << 2) | (has ? 2 : 0) | (open ? 1 : 0));
-			if (open) { lists.push(this._children(node)); at.push(0); }
+			const top = lists.length - 1, list = lists[top], len = list.length;
+			const depthBits = (depth + top) << 2;
+			let i = at[top];
+			while (i < len) {
+				const node = list[i++];
+				const has = !!hasChildren(node);
+				if (!has) {
+					nodes.push(node);
+					meta.push(depthBits);
+					continue;
+				}
+				const open = node === root ? true : (isNodeModel && node instanceof TreeViewNode) ? node.expanded : expanded.has(node);
+				nodes.push(node);
+				meta.push(depthBits | (open ? 3 : 2));
+				if (open) {
+					at[top] = i;
+					lists.push(this._children(node));
+					at.push(0);
+					break;
+				}
+			}
+			if (lists.length - 1 === top) {
+				lists.pop();
+				at.pop();
+			}
 		}
 	}
 

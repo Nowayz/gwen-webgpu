@@ -137,7 +137,7 @@ export class SplitterVertical extends Base {
 	postLayout(_skin) { this.refreshContainers(); }
 
 	refreshContainers() {
-		const b = this._innerBounds, bar = this.splitterSize, [first, second] = this._panels;
+		const b = this.innerBounds, bar = this.splitterSize, [first, second] = this._panels;
 		const extent = this._vertical ? this._h : this._w;
 		const offset = this._fromEnd ? extent - this._size : this._size;
 		if (this._vertical) {

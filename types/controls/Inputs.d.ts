@@ -53,6 +53,11 @@ export declare class SpinBox extends TextBox {
         moved: boolean;
         carry: number;
     };
+    _shownValid: boolean;
+    _shownVal: number;
+    _shownPrec: any;
+    _shownStep: number;
+    _shownUnit: string;
     constructor(parent: any, name: any);
     get value(): number;
     set value(v: number);

@@ -166,20 +166,20 @@ canvas.renderCanvas();           // records into `encoder`; you submit
 ## Large data
 
 A frame costs what is on screen and what changed, not what exists. Measured in
-`tools/bench` (JavaScript in Node; frames in headless Chrome on its software WebGPU adapter):
+`tools/bench` (JavaScript in Node v25; frames in headless Edge on D3D12 WebGPU, median of three runs):
 
 | | |
 | --- | --- |
-| `VirtualList`, 10,000,000,000 rows | scroll frame 0.08 ms; the last row can be reached |
-| `DataGrid`, 1,000,000 rows | scroll frame 0.3 ms with drawing; sort by a number column 137 ms, by text 1.3 s; a row added while sorted 0.1 ms; a filter runs 7 ms a frame and shows matches as it finds them |
-| `DataGrid` with a model, 100,000,000 rows | opens in 1 ms, uses no memory per row |
-| `DataGrid`, 1,000 columns | scroll frame about 1 ms: only the columns in view are drawn |
-| `TreeView`, 1,000,000 nodes | expand all 59 ms; open or close one group 3 ms |
-| `Console`, lines of 20,000 characters | scroll frame 2 ms |
-| `CodeEditor`, 1,000,000 lines | a keystroke 0.04 ms, Enter 0.3 ms, scroll frame 0.06 ms |
-| `Timeline`, 2,000,000 spans | 1.3 ms zoomed out, 0.2 ms zoomed in |
-| `BufferView`, 256 MB | scroll frame 0.1 ms; the buffer is not copied |
-| 10,000 controls in a scroll area | scroll frame 2 ms of JavaScript |
+| `VirtualList`, 10,000,000,000 rows | scroll frame 0.03 ms; the last row can be reached |
+| `DataGrid`, 1,000,000 rows | scroll frame 0.3 ms with drawing; sort by a number column 52 ms (browser) / 60 ms (Node), by text 187 ms (browser) / 397 ms (Node); a row added while sorted 0.06 ms; a filter runs 7 ms a frame and shows matches as it finds them |
+| `DataGrid` with a model, 100,000,000 rows | opens in 1.3 ms, uses no memory per row |
+| `DataGrid`, 1,000 columns | scroll frame 0.5–0.8 ms: only the columns in view are drawn |
+| `TreeView`, 1,000,000 nodes | expand all 14 ms; open or close one group 1 ms |
+| `Console`, lines of 20,000 characters | scroll frame 1.1 ms |
+| `CodeEditor`, 1,000,000 lines | loads in 18 ms; a keystroke 0.02 ms, Enter 0.1 ms, scroll frame 0.03 ms |
+| `Timeline`, 2,000,000 spans | 0.2 ms zoomed out, 0.05 ms zoomed in |
+| `BufferView`, 256 MB | scroll frame 0.05 ms; the buffer is not copied |
+| 10,000 controls in a scroll area | scroll frame 0.7 ms of JavaScript |
 
 ```js
 // Data that is not an array of objects: a model. Rows are the integers 0..count-1.
@@ -283,12 +283,12 @@ white, meant for text on that skin's dark panels.)
 
 ## Development
 
-- `npm test` – 130 headless tests (layout, input, text, OpenSlug font/shape caches, every control family, the new features) against the null renderer.
+- `npm test` – 132 headless tests (layout, input, text, OpenSlug font/shape caches, sorting/filter fast paths, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
 - `npm run test:browser` – drives both demos in headless Chrome/Edge through real WebGPU with real mouse and
-  keyboard events (148 checks: interaction, replay correctness also while scrolling and dragging, OpenSlug rendering, the large-data controls, device loss,
+  keyboard events (151 checks: interaction, replay correctness also while scrolling and dragging, OpenSlug rendering, the large-data controls, device loss,
   fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome/Edge that nothing is cut off (see "When there is not enough room").
 - `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames

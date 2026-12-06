@@ -230,20 +230,103 @@ the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
   interleaved OpenSlug vertex/index stream, shifting both in place on scroll or window drag.
 
 Measured with `tools/bench/browser.py` on Windows Edge D3D12 WebGPU (Ubuntu default font,
-`ShaderFlags.Super` always on for text):
+`ShaderFlags.Super` always on for text; median of three fresh runs before and after the
+post-OpenSlug optimization pass):
 
-| Measurement | OpenSlug WebGPU | Notes |
-| --- | ---: | --- |
-| grid 1M rows × 6 columns: scroll 1 px a frame | 0.4 ms | matches prior 0.4 ms |
-| grid 1M rows × 6 columns: jump a page a frame | 0.8 ms | down from 1.4 ms |
-| console, lines of 20000 characters: scroll 1 px a frame | 1.7 ms | down from 1.9 ms |
-| measure text, 20,000 strings seen before: per character | 3.0 ns | down from 17.7 ns |
-| measure text, new strings: per character | 5.8 ns | down from 33.3 ns (no Canvas2D calls) |
-| draw a screen of text (60 lines × 120 characters): per glyph | 128.8 ns | 4-vertex tight polygons with `Super` |
-| hand 16,500 glyphs to the GPU (end of frame) | 1.9 ms | 4,666 KB vertex+index data vs 1,549 KB bitmap instances |
-| a 14188-character line clipped to 300 px: per draw | 0.01 ms | em-space bisection preserved |
-| first use of 1,000 new glyphs: per glyph | 0.5 µs | down from 302.5 µs (zero rasterisation/atlas stalls) |
-|   the same 1,000 at another subpixel offset: per glyph | 0.2 µs | down from 33.5 µs (resolution-independent curves) |
+| Measurement | Initial OpenSlug | Optimized OpenSlug | Change |
+| --- | ---: | ---: | ---: |
+| grid 1M rows × 6 columns: scroll 1 px a frame | 0.4 ms | 0.3 ms | 1.3× less |
+| grid 1M rows × 6 columns: scroll 3 rows a frame | 0.4 ms | 0.3 ms | 1.3× less |
+| grid 1M rows × 6 columns: jump a page a frame | 0.8 ms | 0.6 ms | 1.3× less |
+| grid 1M rows × 6 columns: sort by a number column | 59.8 ms | 51.8 ms | 1.2× less |
+| grid 1M rows × 6 columns: sort by a text column | 475.3 ms | 187.2 ms | 2.5× less |
+| grid 1M rows × 6 columns: text filter "shader" | 195.1 ms | 162.0 ms | 1.2× less |
+| grid 1,000 columns: vertical scroll frame | 0.6 ms | 0.5 ms | 1.2× less |
+| grid 1,000 columns: horizontal scroll frame | 1.0 ms | 0.8 ms | 1.3× less |
+| console, lines of 120 characters: scroll 1 px / 3 lines | 0.9 / 0.9 ms | 0.6 / 0.6 ms | 1.5× less |
+| console, lines of 2000 characters: scroll 1 px / 3 lines | 1.9 / 2.1 ms | 1.1 / 1.1 ms | 1.7–1.9× less |
+| console, lines of 20000 characters: scroll 1 px / 3 lines | 1.8 / 2.5 ms | 1.1 / 1.1 ms | 1.6–2.3× less |
+| measure text, 20,000 strings seen before: per character | 3.145 ns | 0.539 ns | 5.8× less |
+| measure text, new strings: per character | 6.829 ns | 5.122 ns | 1.3× less |
+| draw a screen of text (60 lines × 120 characters): per glyph | 128.8 ns | 92.01 ns | 1.4× less |
+| hand 16,500 glyphs to the GPU (end of frame) | 1.8 ms | 1.5 ms | 1.2× less |
+| a 14188-character line clipped to 300 px: per draw | 0.01 ms | 0.005 ms | 2.0× less |
+| first use of 1,000 new glyphs: per glyph | 0.7 µs | 1.1 µs | +0.4 ms total (single-shot) |
+|   the same 1,000 at another subpixel offset: per glyph | 0.2 µs | 0.5 µs | +0.3 ms total (single-shot) |
+
+Key changes in the post-OpenSlug optimization pass (pixel-identical against all screenshot baselines):
+
+- **Rendering and OpenSlug (`SlugFonts.js`, `SlugShapes.js`, `WebGPURenderer.js`).**
+  - Compact `AsciiShape` (only `gids` and `pensEm` typed arrays, with lazy getters for full arrays)
+    and incremental prefix shaping (`shapeForDraw` / `ensureTo`) on lines ≥ 512 characters so
+    off-screen suffixes on 20,000-character log lines are never shaped until scrolled in.
+  - Separate two-generation width cache (`measureEm`, 32,768 entries) with zero wrapper allocations
+    and flat ASCII kerning tables dropped to `null` for unkerned/monospace fonts.
+  - Precomputed packed vertex templates (`info.verts`) and face-wide bounding/flag invariants let
+    `renderText` emit whole single-face strings in one `#reserveSlug` + `#appendSlug` without
+    `SlugMeshBuilder` or per-glyph clip checks, and emit clipped glyphs directly with analytic
+    masked dilation normals (zero intermediate buffers).
+  - Precomputed `ShapeRenderInfo` with integer-keyed per-family Maps and direct `#emitAxisShape` /
+    `#emitRotatedShape` writing straight into `#slugCur` (zero `SlugMeshBuilder` allocations for
+    rounded rects, borders, circles, capsules, arcs, and short polylines).
+  - Specialized `replay()` copy paths (`sx === 0`, `sy === 0`, `deltaV === 0`), reused recording
+    segments and batch arrays, cached ortho MVP matrices and `Map`-cached GPU font textures.
+- **Sorting and filtering (`Sort.js`, `DataGrid.js`, `Console.js`).**
+  - Flat single-pass ASCII `sortKey` (avoiding V8 `ConsString` flattening), MSD 130-bucket ASCII
+    radix pass in `sortStrings`, and flat packed `Uint8Array` + `Uint32Array` natural sort
+    (`PackedAsciiKeys`) with automatic fallback on non-ASCII; chunked copy/flip and identity-init
+    support in `radixSortNumbers`.
+  - Small OSR-friendly extraction and filter helpers in `DataGrid` (skipping numeric stringification
+    when the needle cannot match a number, and using `String.includes` for case-invariant ASCII
+    needles without letters).
+  - Guarded newline regex, O(1) clamped badge counts, 4-bit level masks, and precompiled filter
+    regex in `Console`.
+- **Core engine, skins, and controls (`Base.js`, `ScrollControl.js`, `Button.js`, `Menu.js`,
+  `Tree.js`, `TextBox.js`, `TweakPanel.js`, `Timeline.js`, `CodeEditor.js`, `FlatSkin.js`, `Anim.js`).**
+  - Shared frozen empty arrays/margins, lazy `_renderBounds`/`_innerBoundsObj` and lazy `Event`
+    getters on `Button`, `MenuItem`, and `TreeNode` (-22% memory per plain control, -36% per button).
+  - Tracked `_dockedCount` and single-slot `_dirtyChild` for O(1) `recurseLayout()` descent and
+    cached `ScrollControl.contentExtent()`.
+  - Lazy `CaretBlink` attached only while a `TextBox` has keyboard focus, `_listening` Set + lazy
+    poll animation in `TweakPanel` (idle frame for 2,000 listening sliders: 0.296 ms → 0.036 ms, 8.3×),
+    precomputed derived palette colours in `FlatSkin`, fused track-build passes + galloping search
+    in `Timeline`, and guarded `\r` scan + inlined longest-line pass in `CodeEditor.text` (1M-line
+    load: 72.7 ms → 18.1 ms, 4.0×).
+
+Notable headless JavaScript gains (Node v25.9.0, median of three runs):
+
+| Measurement | Before pass | After pass | Change |
+| --- | ---: | ---: | ---: |
+| grid 1M rows: sort by a text column | 665.5 ms | 396.5 ms | 1.7× less |
+| grid 1M rows: type-ahead key with no match | 9.66 ms | 3.90 ms | 2.5× less |
+| grid 1M rows: text filter, first keystroke | 22.27 ms | 17.02 ms | 1.3× less |
+| tree 1M nodes: expand all | 17.45 ms | 13.83 ms | 1.3× less |
+| console: log 1M lines, per line | 0.800 µs | 0.330 µs | 2.4× less |
+| console 1M lines: text filter | 41.0 ms | 23.3 ms | 1.8× less |
+| 10,000 labels in a scroll area: one text changes | 0.714 ms | 0.447 ms | 1.6× less |
+| 10,000 labels in a scroll area: scroll frame | 1.046 ms | 0.724 ms | 1.4× less |
+| tweak panel, 2,000 listening sliders: idle frame | 0.296 ms | 0.036 ms | 8.3× less |
+| tweak panel, 2,000 listening sliders: a value changes | 0.543 ms | 0.300 ms | 1.8× less |
+| tweak panel, 2,000 listening sliders: scroll frame | 0.393 ms | 0.155 ms | 2.5× less |
+| memory per plain control | 578 bytes | 450 bytes | 1.3× less |
+| memory per button | 1934 bytes | 1238 bytes | 1.6× less |
+| code editor, 1,000,000 lines: load | 72.7 ms | 18.1 ms | 4.0× less |
+| timeline: add 2M spans | 25.8 ms | 21.1 ms | 1.2× less |
+| timeline 2M spans: draw, zoomed out | 0.336 ms | 0.204 ms | 1.6× less |
+| tree grid 1M nodes: expand all | 33.7 ms | 28.7 ms | 1.2× less |
+
+Turned down during this pass, with measurements:
+
+- **8-bit and 11-bit numeric radix sort.** Measured on 1M doubles in V8: 16-bit radix (15 ms ints /
+  20 ms floats) beat both 8-bit (22 / 32 ms) and 11-bit (35 / 54 ms).
+- **Hand-written JS ASCII case-insensitive substring loop vs V8 `RegExp(..., 'i')`.** V8's Irregexp
+  SIMD path beat JS `charCodeAt` loops on letter queries (`62 ms` vs `76 ms` on 1M rows), whereas
+  `String.includes` beat `RegExp` 3.3× (`25 ms` vs `81 ms`) on case-invariant ASCII needles
+  containing no letters, so both are used where each wins.
+- **Skipping identity `last.out` buffers in narrowed grid filters.** Omitting `source` on the first
+  narrowing pass kept `filterPlainKeyRows` specialized for `source === null`, causing a +22 ms V8
+  deopt when a subsequent narrowing step passed a non-null `Uint32Array`; keeping `source`
+  consistent avoided the deopt.
 
 ## DataGrid
 
@@ -357,8 +440,9 @@ lines at once and colours them when the background pass (4 ms a frame) arrives.
 ## What was not done
 
 - The compact glyph instance and partial instance uploads, for the reasons above.
-- `TweakPanel` still polls every listening controller every frame (0.4 ms for 2,000). Polling
-  only what is visible would change when `onChange` fires for hidden controllers.
+- `TweakPanel` still polls every listening controller every frame, now through a flat `_listening`
+  `Set` with unchanged-value short-circuiting (0.036 ms idle for 2,000 sliders). Polling only what
+  is visible would change when `onChange` fires for hidden controllers.
 - `TextBoxMultiline` is as it was (about 50 ms a keystroke at 10,000 lines); use `CodeEditor`.
 - The tree's type-ahead and the grid's look through 20,000 rows from the cursor, not all.
 

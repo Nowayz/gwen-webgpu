@@ -1,4 +1,4 @@
-import { Pos } from '../core/types.js';
+import { Margin, Pos } from '../core/types.js';
 import { Event } from '../core/Event.js';
 import { State } from '../core/State.js';
 import { Input } from '../input/Input.js';
@@ -6,6 +6,12 @@ import { Base } from './Base.js';
 import { Button } from './Button.js';
 import { Label } from './Label.js';
 import { ScrollControl } from './ScrollControl.js';
+
+const ITEM_PADDING = Object.freeze(new Margin(2, 4, 4, 4));
+const ITEM_TEXT_PAD_ICON = Object.freeze(new Margin(24, 0, 16, 0));
+const ITEM_TEXT_PAD_PLAIN = Object.freeze(new Margin(0, 0, 16, 0));
+const STRIP_TEXT_PAD = Object.freeze(new Margin(5, 0, 5, 0));
+const STRIP_PADDING = Object.freeze(new Margin(10, 0, 10, 0));
 
 class RightArrow extends Base {
 	constructor(parent) {
@@ -36,10 +42,33 @@ export class MenuItem extends Button {
 		this.onStrip = false;
 		/** Show a check mark that toggles on every press. */
 		this.checkable = false;
-		this.onMenuItemSelected = new Event();
-		this.onChecked = new Event();
-		this.onUnChecked = new Event();
-		this.onCheckChange = new Event();
+		this._onMenuItemSelected = null;
+		this._onChecked = null;
+		this._onUnChecked = null;
+		this._onCheckChange = null;
+	}
+
+	/** @returns {Event} */
+	get onMenuItemSelected() { return (this._onMenuItemSelected ??= new Event()); }
+	set onMenuItemSelected(e) { this._onMenuItemSelected = e; }
+	/** @returns {Event} */
+	get onChecked() { return (this._onChecked ??= new Event()); }
+	set onChecked(e) { this._onChecked = e; }
+	/** @returns {Event} */
+	get onUnChecked() { return (this._onUnChecked ??= new Event()); }
+	set onUnChecked(e) { this._onUnChecked = e; }
+	/** @returns {Event} */
+	get onCheckChange() { return (this._onCheckChange ??= new Event()); }
+	set onCheckChange(e) { this._onCheckChange = e; }
+
+	onMouseEnter() {
+		super.onMouseEnter();
+		if (this._parent?.isMenu) this._parent.onHoverItem(this);
+	}
+
+	onMouseLeave() {
+		super.onMouseLeave();
+		if (this._parent?.isMenu) this._parent.onLeaveItem(this);
 	}
 
 	/** True while the keyboard is on this item. */
@@ -80,8 +109,8 @@ export class MenuItem extends Button {
 		b = !!b;
 		if (b === this._checked) return;
 		this._checked = b;
-		this.onCheckChange.call(this);
-		(b ? this.onChecked : this.onUnChecked).call(this);
+		this._onCheckChange?.call(this);
+		(b ? this._onChecked : this._onUnChecked)?.call(this);
 		this.redraw();
 	}
 
@@ -90,7 +119,7 @@ export class MenuItem extends Button {
 			this.toggleMenu();
 		} else if (!this.onStrip) {
 			this.checked = !this._checked;
-			this.onMenuItemSelected.call(this);
+			this._onMenuItemSelected?.call(this);
 			this.canvas?.closeMenus();
 		}
 		super.press();
@@ -351,10 +380,10 @@ export class Menu extends ScrollControl {
 	/** @returns {MenuItem} */
 	addItem(text, icon = '', accelerator = '') {
 		const item = new MenuItem(this);
-		item.padding = [2, 4, 4, 4];
+		item.padding = ITEM_PADDING;
 		item.text = text;
-		item.setImage(icon);
-		item.setAccelerator(accelerator);
+		if (icon) item.setImage(icon);
+		if (accelerator) item.setAccelerator(accelerator);
 		this.onAddItem(item);
 		return item;
 	}
@@ -362,13 +391,11 @@ export class Menu extends ScrollControl {
 	/** @protected */
 	onAddItem(item) {
 		const gutter = this.iconMarginDisabled ? 0 : 24;
-		item.textPadding = [gutter, 0, 16, 0];
+		item.textPadding = gutter ? ITEM_TEXT_PAD_ICON : ITEM_TEXT_PAD_PLAIN;
 		item.imageGutter = gutter;
 		item.dock = Pos.Top;
 		item.sizeToContents();
 		item.alignment = Pos.CenterV | Pos.Left;
-		item.onHoverEnter.add(this.onHoverItem, this);
-		item.onHoverLeave.add(this.onLeaveItem, this);
 		this.setSize(Math.max(item.width + 10 + 32, this._w), this._h);
 	}
 
@@ -491,12 +518,10 @@ export class MenuStrip extends Menu {
 
 	onAddItem(item) {
 		item.dock = Pos.Left;
-		item.textPadding = [5, 0, 5, 0];
-		item.padding = [10, 0, 10, 0];
+		item.textPadding = STRIP_TEXT_PAD;
+		item.padding = STRIP_PADDING;
 		item.sizeToContents();
 		item.onStrip = true;
-		item.onHoverEnter.add(this.onHoverItem, this);
-		item.onHoverLeave.add(this.onLeaveItem, this);
 	}
 
 	onLeaveItem(item) {

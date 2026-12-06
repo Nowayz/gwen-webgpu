@@ -1,5 +1,7 @@
 import {
+	GlyphShaderFlags,
 	SLUG_POLYGON_TRIANGULATIONS,
+	ShaderFlags,
 	compileFontToSlug,
 	computeTransformedMiterNormals,
 	layoutText,
@@ -32,6 +34,137 @@ export const COMPLEX_TEXT = new RegExp('[' +
 
 const SHAPE_CACHE_ENTRIES = 4096;
 const SHAPE_CACHE_CHARS = 600000;
+const WIDTH_CACHE_ENTRIES = 32768;
+const WIDTH_CACHE_CHARS = 2000000;
+const LAZY_PREFIX_MIN = 512;
+
+/** Fast 4-way unrolled proof that every UTF-16 code unit in `text` is pure ASCII (< 128). */
+function isPureAscii(text) {
+	const n = text.length;
+	let i = 0;
+	const end4 = n - (n & 3);
+	for (; i < end4; i += 4) {
+		if ((text.charCodeAt(i) | text.charCodeAt(i + 1) | text.charCodeAt(i + 2) | text.charCodeAt(i + 3)) >= 128) return false;
+	}
+	for (; i < n; i++) if (text.charCodeAt(i) >= 128) return false;
+	return true;
+}
+
+/**
+ * Compact layout entry for pure-ASCII strings. Stores only `gids` and `pensEm`
+ * (2 TypedArrays instead of 6 arrays), materialising `faces`/`advEm`/`index`/`isSurrogate`
+ * lazily only if an external caller accesses them, and supports incremental prefix shaping
+ * for very long lines so characters past the clip edge are never shaped until scrolled into view.
+ */
+class AsciiShape {
+	/**
+	 * @param {SlugFontFace} face
+	 * @param {string} text
+	 * @param {Int32Array} gids
+	 * @param {Float32Array} pensEm
+	 * @param {number} count
+	 * @param {number} advanceEm
+	 * @param {number} prevAscii
+	 * @param {boolean} complete
+	 */
+	constructor(face, text, gids, pensEm, count, advanceEm, prevAscii, complete) {
+		this.complex = false;
+		this.singleFace = true;
+		this.primaryFace = face;
+		this._text = text;
+		this.gids = gids;
+		this.pensEm = pensEm;
+		this.count = count;
+		this.advanceEm = advanceEm;
+		this._prevAscii = prevAscii;
+		this.complete = complete;
+		this._faces = null;
+		this._advEm = null;
+		this._index = null;
+		this._isSurrogate = null;
+	}
+
+	get faces() {
+		if (!this._faces || this._faces.length !== this.count) {
+			this._faces = new Array(this.count).fill(this.primaryFace);
+		}
+		return this._faces;
+	}
+
+	get advEm() {
+		if (!this._advEm || this._advEm.length !== this.count) {
+			const n = this.count, text = this._text, adv = this.primaryFace.asciiAdv;
+			const out = new Float32Array(n);
+			for (let i = 0; i < n; i++) out[i] = adv[text.charCodeAt(i)];
+			this._advEm = out;
+		}
+		return this._advEm;
+	}
+
+	get index() {
+		if (!this._index || this._index.length !== this.count) {
+			const n = this.count;
+			const out = n < 65536 ? new Uint16Array(n) : new Uint32Array(n);
+			for (let i = 0; i < n; i++) out[i] = i;
+			this._index = out;
+		}
+		return this._index;
+	}
+
+	get isSurrogate() {
+		if (!this._isSurrogate || this._isSurrogate.length !== this.count) {
+			this._isSurrogate = new Uint8Array(this.count);
+		}
+		return this._isSurrogate;
+	}
+
+	/**
+	 * Resumes incremental ASCII shaping from `this.count` until `this.advanceEm > limitEm`
+	 * (or the end of `this._text` is reached). Returns the number of newly shaped characters.
+	 * @param {number} limitEm
+	 */
+	ensureTo(limitEm) {
+		if (this.complete || this.advanceEm > limitEm) return 0;
+		const text = this._text, n = text.length, start = this.count;
+		const face = this.primaryFace, asciiGid = face.asciiGid, asciiAdv = face.asciiAdv, kern = face.asciiKern;
+		let gids = this.gids, pens = this.pensEm;
+		let i = start, pen = this.advanceEm, prev = this._prevAscii;
+		const grow = need => {
+			if (need <= gids.length) return;
+			const cap = Math.min(n, Math.max(need, gids.length * 2));
+			const ng = new Int32Array(cap); ng.set(gids.subarray(0, i));
+			const np = new Float32Array(cap); np.set(pens.subarray(0, i));
+			this.gids = gids = ng;
+			this.pensEm = pens = np;
+		};
+		if (kern) {
+			while (i < n && pen <= limitEm) {
+				if (i >= gids.length) grow(i + 256);
+				const c = text.charCodeAt(i);
+				if (prev >= 0) pen += kern[(prev << 7) | c];
+				gids[i] = asciiGid[c];
+				pens[i] = pen;
+				pen += asciiAdv[c];
+				prev = c;
+				i++;
+			}
+		} else {
+			while (i < n && pen <= limitEm) {
+				if (i >= gids.length) grow(i + 256);
+				const c = text.charCodeAt(i);
+				gids[i] = asciiGid[c];
+				pens[i] = pen;
+				pen += asciiAdv[c];
+				i++;
+			}
+		}
+		this.count = i;
+		this.advanceEm = pen;
+		this._prevAscii = prev;
+		if (i >= n) this.complete = true;
+		return i - start;
+	}
+}
 
 const MONO_RE = /^(mono|monospace|ui-monospace|consolas|menlo|courier(\s+new)?|cascadia.*|jetbrains.*|commitmono|fira\s*code|sf\s*mono|dejavu\s*sans\s*mono|liberation\s*mono)$/i;
 const SANS_RE = /^(sans|sans-serif|ui-sans-serif|system-ui|-apple-system|blinkmacsystemfont|segoe\s*ui|roboto|inter|arial|helvetica(\s+neue)?|verdana|tahoma|ubuntu|cantarell|noto\s*sans|liberation\s*sans|dejavu\s*sans)$/i;
@@ -127,6 +260,15 @@ export async function loadDefaultSlugFonts(baseUrl = new URL('../../assets/fonts
  * offsets, and packed shader locations are constant per glyph and computed once.
  * @param {import('openslug').SlugGlyphData} glyph
  */
+function glyphMeshFlags(glyph) {
+	let flags = 0;
+	if (glyph.shaderFlags & GlyphShaderFlags.Linear) flags |= ShaderFlags.Linear;
+	if (glyph.shaderFlags & GlyphShaderFlags.EvenOdd) flags |= ShaderFlags.EvenOdd;
+	if (glyph.shaderFlags >>> GlyphShaderFlags.GradientShift) flags |= ShaderFlags.Gradient;
+	if (glyph.isMulticolor) flags |= ShaderFlags.Multicolor;
+	return flags;
+}
+
 function buildGlyphRenderInfo(glyph) {
 	if (glyph.bandCountX === 0 || glyph.bandCountY === 0) return null;
 	const polyLen = glyph.polygon.length >>> 1;
@@ -154,6 +296,19 @@ function buildGlyphRenderInfo(glyph) {
 	const locY = glyph.isMulticolor && glyph.colorBandLocY !== undefined ? glyph.colorBandLocY : glyph.bandLocY;
 	const glyphLoc = (((locY & 0xffff) << 16) | (locX & 0xffff)) >>> 0;
 	const bandMaxFlags = ((((bandMaxY & 0xff) | glyph.shaderFlags) << 16) | (bandMaxX & 0xffff)) >>> 0;
+	const meshShaderFlags = glyphMeshFlags(glyph);
+
+	// Contiguous per-vertex template [ex, ey, nx, ny, emRelX, emRelY] for cache-friendly emission.
+	const verts = new Float32Array(nVerts * 6);
+	for (let v = 0; v < nVerts; v++) {
+		const ex = emPts[v * 2], ey = emPts[v * 2 + 1], o = v * 6;
+		verts[o] = ex;
+		verts[o + 1] = ey;
+		verts[o + 2] = normals[v * 2];
+		verts[o + 3] = normals[v * 2 + 1];
+		verts[o + 4] = ex - emOrigX;
+		verts[o + 5] = ey - emOrigY;
+	}
 
 	const expectedIndices = (nVerts - 2) * 3;
 	const triCode = useCustomTri ? glyph.polygonTriangulation : undefined;
@@ -173,6 +328,7 @@ function buildGlyphRenderInfo(glyph) {
 	return {
 		glyph,
 		emPts,
+		verts,
 		nVerts,
 		normals,
 		tri,
@@ -185,6 +341,7 @@ function buildGlyphRenderInfo(glyph) {
 		glyphLoc,
 		bandMaxFlags,
 		shaderFlags: glyph.shaderFlags,
+		meshShaderFlags,
 		minX: glyph.bounds.minX,
 		minY: glyph.bounds.minY,
 		maxX: glyph.bounds.maxX,
@@ -207,7 +364,6 @@ export class SlugFontFace {
 		// Pre-index ASCII (0..127) for zero-allocation measuring and layout.
 		this.asciiGid = new Int32Array(128);
 		this.asciiAdv = new Float32Array(128);
-		this.asciiKern = new Float32Array(128 * 128).fill(NaN);
 		/** @type {Array<ReturnType<typeof buildGlyphRenderInfo>>} */
 		this._renderInfo = new Array(font.glyphs.length);
 		this._colorLayers = new Array(font.glyphs.length);
@@ -230,6 +386,60 @@ export class SlugFontFace {
 			}
 		}
 
+		// Pre-populate flat ASCII kerning table once so hot loops never check NaN or call getKerning().
+		// Monospace and unkerned fonts drop the 64 KB table completely (asciiKern = null).
+		const kernTable = new Float32Array(128 * 128);
+		let anyAsciiKern = false;
+		const compiledFont = font.version === 1888;
+		for (let a = 32; a < 127; a++) {
+			const ga = this.asciiGid[a];
+			if (ga <= 0) continue;
+			if (!compiledFont && font.glyphs[ga]?.kernCount === 0) continue;
+			const row = a << 7;
+			for (let b = 32; b < 127; b++) {
+				const gb = this.asciiGid[b];
+				if (gb <= 0) continue;
+				const k = font.getKerning(ga, gb);
+				if (k !== 0) {
+					kernTable[row | b] = k;
+					anyAsciiKern = true;
+				}
+			}
+		}
+		this.hasAsciiKerning = anyAsciiKern;
+		/** @type {Float32Array | null} */
+		this.asciiKern = anyAsciiKern ? kernTable : null;
+
+		// Scan glyphs once for face-wide invariants used to prove unclipped/single-pipeline fast paths.
+		let hasColor = false;
+		let minGX = Infinity, maxGX = -Infinity, minGY = Infinity, maxGY = -Infinity;
+		let uniformFlags = -2;
+		let maxVerts = 4;
+		for (let i = 0; i < font.glyphs.length; i++) {
+			const g = font.glyphs[i];
+			if (!g) continue;
+			if (g.colorLayers && g.colorLayers.length > 0) hasColor = true;
+			if (g.bandCountX === 0 || g.bandCountY === 0) continue;
+			const b = g.bounds;
+			if (b.minX < minGX) minGX = b.minX;
+			if (b.maxX > maxGX) maxGX = b.maxX;
+			if (b.minY < minGY) minGY = b.minY;
+			if (b.maxY > maxGY) maxGY = b.maxY;
+			const pv = g.polygon.length >>> 1;
+			if (pv > maxVerts) maxVerts = pv;
+			const mf = glyphMeshFlags(g);
+			if (uniformFlags === -2) uniformFlags = mf;
+			else if (uniformFlags !== mf) uniformFlags = -1;
+		}
+		this.hasColorLayers = hasColor;
+		this.minGlyphX = Number.isFinite(minGX) ? minGX : 0;
+		this.maxGlyphX = Number.isFinite(maxGX) ? maxGX : 1;
+		this.minGlyphY = Number.isFinite(minGY) ? minGY : -0.3;
+		this.maxGlyphY = Number.isFinite(maxGY) ? maxGY : 1;
+		this.uniformMeshFlags = uniformFlags === -2 ? 0 : uniformFlags;
+		this.maxGlyphVerts = maxVerts;
+		this.maxGlyphIndices = (maxVerts - 2) * 3;
+
 		/** Widest glyph horizontal reach in em units (for binary-search clip culling). */
 		this.reachEm = Math.max(1.5, (m.bounds.maxX - m.bounds.minX) || 1.5);
 
@@ -237,6 +447,14 @@ export class SlugFontFace {
 		this.shapes = new Map();
 		this.oldShapes = new Map();
 		this.shapeChars = 0;
+
+		/** Separate lightweight width-only cache (string -> advanceEm) so measuring never evicts layouts. */
+		this.widths = new Map();
+		this.oldWidths = new Map();
+		this.widthChars = 0;
+
+		/** Per-face cache for non-ASCII code point resolution (invalidated when fallbacks change). */
+		this._cpCache = new Map();
 	}
 
 	/** Lazily builds and caches scale-independent Y-down render info for `glyphIndex`. */
@@ -251,6 +469,7 @@ export class SlugFontFace {
 
 	/** Lazily caches COLR/CPAL color layers for `glyphIndex` (or null). */
 	colorLayers(glyphIndex) {
+		if (!this.hasColorLayers) return null;
 		let layers = this._colorLayers[glyphIndex];
 		if (layers !== undefined) return layers;
 		const raw = this.font.getColorLayers(glyphIndex);
@@ -259,66 +478,100 @@ export class SlugFontFace {
 		return layers;
 	}
 
-	/** Horizontal kerning in em units between two ASCII code points, cached flat. */
+	/** Horizontal kerning in em units between two ASCII code points, precomputed flat. */
 	kernAscii(a, b) {
-		const idx = (a << 7) | b;
-		let k = this.asciiKern[idx];
-		if (k === k) return k;
-		const ga = this.asciiGid[a], gb = this.asciiGid[b];
-		k = ga > 0 && gb > 0 ? this.font.getKerning(ga, gb) : 0;
-		this.asciiKern[idx] = k;
-		return k;
+		return this.asciiKern ? this.asciiKern[(a << 7) | b] : 0;
 	}
 
-	/** Clears cached shaped strings (e.g. when fallback fonts change). */
+	/** Clears cached shaped strings and widths (e.g. when fallback fonts change). */
 	clearShapeCache() {
 		this.shapes.clear();
 		this.oldShapes.clear();
 		this.shapeChars = 0;
+		this.widths.clear();
+		this.oldWidths.clear();
+		this.widthChars = 0;
+		this._cpCache.clear();
 	}
 
 	/**
-	 * Resolves a non-ASCII code point against this face, then `fallbacks`.
+	 * Resolves a non-ASCII code point against this face, then `fallbacks`, with caching.
 	 * @param {number} cp
 	 * @param {SlugFontFace[]} fallbacks
 	 */
 	resolveCodePoint(cp, fallbacks) {
 		if (cp === 10 || cp === 13) return { face: this, gid: -1, advanceEm: 0 };
 		if (cp === 9) return { face: this, gid: -1, advanceEm: this.spaceAdvanceEm * 4 };
+		const cache = this._cpCache;
+		let entry = cache.get(cp);
+		if (entry !== undefined) return entry;
 		let gid = this.font.getGlyphIndex(cp);
 		if (gid !== 0) {
-			return { face: this, gid, advanceEm: this.font.glyphs[gid]?.advanceWidth ?? this.spaceAdvanceEm };
-		}
-		for (let i = 0; i < fallbacks.length; i++) {
-			const fb = fallbacks[i];
-			if (fb === this) continue;
-			gid = fb.font.getGlyphIndex(cp);
-			if (gid !== 0) {
-				return { face: fb, gid, advanceEm: fb.font.glyphs[gid]?.advanceWidth ?? fb.spaceAdvanceEm };
+			entry = { face: this, gid, advanceEm: this.font.glyphs[gid]?.advanceWidth ?? this.spaceAdvanceEm };
+		} else {
+			for (let i = 0; i < fallbacks.length; i++) {
+				const fb = fallbacks[i];
+				if (fb === this) continue;
+				gid = fb.font.getGlyphIndex(cp);
+				if (gid !== 0) {
+					entry = { face: fb, gid, advanceEm: fb.font.glyphs[gid]?.advanceWidth ?? fb.spaceAdvanceEm };
+					break;
+				}
 			}
+			// Fallback to .notdef (glyph 0) of primary font so missing glyphs are visible as tofu.
+			entry ??= { face: this, gid: 0, advanceEm: this.font.glyphs[0]?.advanceWidth ?? this.spaceAdvanceEm };
 		}
-		// Fallback to .notdef (glyph 0) of primary font so missing glyphs are visible as tofu.
-		return { face: this, gid: 0, advanceEm: this.font.glyphs[0]?.advanceWidth ?? this.spaceAdvanceEm };
+		if (cache.size < 4096) cache.set(cp, entry);
+		return entry;
 	}
 
 	/**
 	 * Computes kerned advance width of `text` in em units without allocating arrays.
+	 * Fast pure-ASCII loop preserves progress on fallback to non-ASCII code points.
 	 * @param {string} text
 	 * @param {SlugFontFace[]} fallbacks
 	 */
 	widthEm(text, fallbacks) {
 		const n = text.length;
-		let pen = 0, prevAscii = -1, prevFace = null, prevGid = -1;
-		for (let i = 0; i < n; i++) {
+		if (!n) return 0;
+		const adv = this.asciiAdv, kern = this.asciiKern;
+		const c0 = text.charCodeAt(0);
+		if (c0 >= 128) return this.#widthEmSlow(text, 0, 0, -1, null, -1, fallbacks, false);
+		let pen = adv[c0], prev = c0;
+		if (kern) {
+			for (let i = 1; i < n; i++) {
+				const c = text.charCodeAt(i);
+				if (c >= 128) return this.#widthEmSlow(text, i, pen, prev, this, this.asciiGid[prev], fallbacks, false);
+				pen += kern[(prev << 7) | c] + adv[c];
+				prev = c;
+			}
+		} else {
+			for (let i = 1; i < n; i++) {
+				const c = text.charCodeAt(i);
+				if (c >= 128) return this.#widthEmSlow(text, i, pen, prev, this, this.asciiGid[prev], fallbacks, false);
+				pen += adv[c];
+				prev = c;
+			}
+		}
+		return pen;
+	}
+
+	#widthEmSlow(text, i, pen, prevAscii, prevFace, prevGid, fallbacks, checkComplex) {
+		const n = text.length, adv = this.asciiAdv, kern = this.asciiKern, asciiGid = this.asciiGid;
+		for (; i < n; i++) {
 			const c = text.charCodeAt(i);
 			if (c < 128) {
-				if (prevAscii >= 0) pen += this.kernAscii(prevAscii, c);
-				else if (prevFace === this && prevGid > 0 && this.asciiGid[c] > 0) pen += this.font.getKerning(prevGid, this.asciiGid[c]);
-				pen += this.asciiAdv[c];
+				if (prevAscii >= 0) { if (kern) pen += kern[(prevAscii << 7) | c]; }
+				else if (prevFace === this && prevGid > 0 && asciiGid[c] > 0) pen += this.font.getKerning(prevGid, asciiGid[c]);
+				pen += adv[c];
 				prevAscii = c;
 				prevFace = this;
-				prevGid = this.asciiGid[c];
+				prevGid = asciiGid[c];
 			} else {
+				// All COMPLEX_TEXT code units are >= 0x0300 (combining marks, RTL, Indic, emoji surrogates).
+				if (checkComplex && c >= 0x0300 && COMPLEX_TEXT.test(text)) {
+					return this.measureComplexEm(text, fallbacks);
+				}
 				const cp = text.codePointAt(i);
 				const resolved = this.resolveCodePoint(cp, fallbacks);
 				if (prevFace === resolved.face && prevGid > 0 && resolved.gid > 0) {
@@ -335,27 +588,124 @@ export class SlugFontFace {
 	}
 
 	/**
+	 * Cached em-space advance width of `text` with zero wrapper allocation.
+	 * Pure-ASCII strings skip `COMPLEX_TEXT` completely while accumulating advances in one pass.
+	 * @param {string} text
+	 * @param {SlugFontFace[]} fallbacks
+	 */
+	measureEm(text, fallbacks) {
+		const n = text.length;
+		if (!n) return 0;
+		let w = this.widths.get(text);
+		if (w !== undefined) return w;
+		w = this.oldWidths.get(text);
+		if (w === undefined) {
+			const adv = this.asciiAdv, kern = this.asciiKern;
+			const c0 = text.charCodeAt(0);
+			if (c0 >= 128) {
+				w = this.#widthEmSlow(text, 0, 0, -1, null, -1, fallbacks, true);
+			} else {
+				let pen = adv[c0], prev = c0, slow = -1;
+				if (kern) {
+					for (let i = 1; i < n; i++) {
+						const c = text.charCodeAt(i);
+						if (c >= 128) { slow = i; break; }
+						pen += kern[(prev << 7) | c] + adv[c];
+						prev = c;
+					}
+				} else {
+					for (let i = 1; i < n; i++) {
+						const c = text.charCodeAt(i);
+						if (c >= 128) { slow = i; break; }
+						pen += adv[c];
+						prev = c;
+					}
+				}
+				w = slow >= 0 ? this.#widthEmSlow(text, slow, pen, prev, this, this.asciiGid[prev], fallbacks, true) : pen;
+			}
+		}
+		if (this.widths.size >= WIDTH_CACHE_ENTRIES || this.widthChars > WIDTH_CACHE_CHARS) {
+			this.oldWidths = this.widths;
+			this.widths = new Map();
+			this.widthChars = 0;
+		}
+		this.widths.set(text, w);
+		this.widthChars += n;
+		return w;
+	}
+
+	/**
 	 * Lays out `text` into per-glyph faces, glyph indices, and kerned em-space pen positions.
+	 * Pure-ASCII strings return a compact `AsciiShape` (only `gids` + `pensEm`); encountering
+	 * a non-ASCII code point preserves the shaped prefix and transitions to the full layout.
 	 * @param {string} text
 	 * @param {SlugFontFace[]} fallbacks
 	 */
 	layoutSimple(text, fallbacks) {
 		const n = text.length;
-		const faces = new Array(n);
 		const gids = new Int32Array(n);
 		const pensEm = new Float32Array(n);
+		if (!n) return new AsciiShape(this, text, gids, pensEm, 0, 0, -1, true);
+		const asciiGid = this.asciiGid, asciiAdv = this.asciiAdv, kern = this.asciiKern;
+		const c0 = text.charCodeAt(0);
+		if (c0 >= 128) return this.#layoutSlow(text, 0, gids, pensEm, 0, -1, null, -1, fallbacks, false);
+		let pen = 0, prev = c0;
+		gids[0] = asciiGid[c0];
+		pensEm[0] = 0;
+		pen = asciiAdv[c0];
+		if (kern) {
+			for (let i = 1; i < n; i++) {
+				const c = text.charCodeAt(i);
+				if (c >= 128) return this.#layoutSlow(text, i, gids, pensEm, pen, prev, this, asciiGid[prev], fallbacks, false);
+				pen += kern[(prev << 7) | c];
+				gids[i] = asciiGid[c];
+				pensEm[i] = pen;
+				pen += asciiAdv[c];
+				prev = c;
+			}
+		} else {
+			for (let i = 1; i < n; i++) {
+				const c = text.charCodeAt(i);
+				if (c >= 128) return this.#layoutSlow(text, i, gids, pensEm, pen, prev, this, asciiGid[prev], fallbacks, false);
+				gids[i] = asciiGid[c];
+				pensEm[i] = pen;
+				pen += asciiAdv[c];
+				prev = c;
+			}
+		}
+		return new AsciiShape(this, text, gids, pensEm, n, pen, prev, true);
+	}
+
+	#layoutSlow(text, start, gids, pensEm, pen, prevAscii, prevFace, prevGid, fallbacks, checkComplex) {
+		const n = text.length;
+		if (checkComplex) {
+			// Scan remaining characters for any complex-script code unit >= 0x0300 before materialising arrays.
+			for (let j = start; j < n; j++) {
+				if (text.charCodeAt(j) >= 0x0300) {
+					if (COMPLEX_TEXT.test(text)) {
+						return { complex: true, singleFace: false, complete: true, count: 0, faces: null, gids: null, pensEm: null, advEm: null, index: null, isSurrogate: null, advanceEm: this.measureComplexEm(text, fallbacks) };
+					}
+					break;
+				}
+			}
+		}
+		const faces = new Array(n);
 		const advEm = new Float32Array(n);
 		const index = n < 65536 ? new Uint16Array(n) : new Uint32Array(n);
 		const isSurrogate = new Uint8Array(n);
-		let count = 0, pen = 0, prevAscii = -1, prevFace = null, prevGid = -1;
-
-		for (let i = 0; i < n; i++) {
+		const asciiGid = this.asciiGid, asciiAdv = this.asciiAdv, kern = this.asciiKern;
+		for (let k = 0; k < start; k++) {
+			faces[k] = this;
+			advEm[k] = asciiAdv[text.charCodeAt(k)];
+			index[k] = k;
+		}
+		let count = start, singleFace = true;
+		for (let i = start; i < n; i++) {
 			const c = text.charCodeAt(i);
 			if (c < 128) {
-				if (prevAscii >= 0) pen += this.kernAscii(prevAscii, c);
-				else if (prevFace === this && prevGid > 0 && this.asciiGid[c] > 0) pen += this.font.getKerning(prevGid, this.asciiGid[c]);
-				const gid = this.asciiGid[c];
-				const adv = this.asciiAdv[c];
+				if (prevAscii >= 0) { if (kern) pen += kern[(prevAscii << 7) | c]; }
+				else if (prevFace === this && prevGid > 0 && asciiGid[c] > 0) pen += this.font.getKerning(prevGid, asciiGid[c]);
+				const gid = asciiGid[c], adv = asciiAdv[c];
 				faces[count] = this;
 				gids[count] = gid;
 				pensEm[count] = pen;
@@ -370,6 +720,7 @@ export class SlugFontFace {
 			} else {
 				const cp = text.codePointAt(i);
 				const resolved = this.resolveCodePoint(cp, fallbacks);
+				if (resolved.face !== this) singleFace = false;
 				if (prevFace === resolved.face && prevGid > 0 && resolved.gid > 0) {
 					pen += resolved.face.font.getKerning(prevGid, resolved.gid);
 				}
@@ -388,7 +739,7 @@ export class SlugFontFace {
 			}
 		}
 		faces.length = count;
-		return { complex: false, count, faces, gids, pensEm, advEm, index, isSurrogate, advanceEm: pen };
+		return { complex: false, singleFace, complete: true, count, faces, gids, pensEm, advEm, index, isSurrogate, advanceEm: pen };
 	}
 
 	/**
@@ -415,6 +766,93 @@ export class SlugFontFace {
 		return w;
 	}
 
+	#storeShape(text, entry, chars) {
+		if (this.shapes.size >= SHAPE_CACHE_ENTRIES || this.shapeChars > SHAPE_CACHE_CHARS) {
+			this.oldShapes = this.shapes;
+			this.shapes = new Map();
+			this.shapeChars = 0;
+		}
+		this.shapes.set(text, entry);
+		this.shapeChars += chars;
+	}
+
+	/**
+	 * Cached em-space layout for drawing, supporting incremental prefix shaping up to
+	 * `maxEm` on very long pure-ASCII lines so off-screen suffixes cost nothing until scrolled in.
+	 * @param {string} text
+	 * @param {SlugFontFace[]} fallbacks
+	 * @param {number} maxEm
+	 */
+	shapeForDraw(text, fallbacks, maxEm) {
+		let entry = this.shapes.get(text);
+		if (entry) {
+			if (entry instanceof AsciiShape && !entry.complete) {
+				this.shapeChars += entry.ensureTo(maxEm);
+			}
+			return entry;
+		}
+		entry = this.oldShapes.get(text);
+		if (entry) {
+			if (entry instanceof AsciiShape && !entry.complete) entry.ensureTo(maxEm);
+			this.#storeShape(text, entry, entry.complete ? text.length : entry.count);
+			return entry;
+		}
+		const n = text.length;
+		if (n >= LAZY_PREFIX_MIN && Number.isFinite(maxEm) && isPureAscii(text)) {
+			const initCap = Math.min(n, Math.max(256, Math.ceil(Math.max(0, maxEm) * 2.5) + 64));
+			const lazy = new AsciiShape(this, text, new Int32Array(initCap), new Float32Array(initCap), 0, 0, -1, false);
+			const shaped = lazy.ensureTo(maxEm);
+			this.#storeShape(text, lazy, shaped);
+			return lazy;
+		}
+		return this.#shapeFull(text, fallbacks);
+	}
+
+	#shapeFull(text, fallbacks) {
+		const n = text.length;
+		const gids = new Int32Array(n);
+		const pensEm = new Float32Array(n);
+		let entry;
+		if (!n) {
+			entry = new AsciiShape(this, text, gids, pensEm, 0, 0, -1, true);
+		} else {
+			const asciiGid = this.asciiGid, asciiAdv = this.asciiAdv, kern = this.asciiKern;
+			const c0 = text.charCodeAt(0);
+			if (c0 >= 128) {
+				entry = this.#layoutSlow(text, 0, gids, pensEm, 0, -1, null, -1, fallbacks, true);
+			} else {
+				let pen = asciiAdv[c0], prev = c0, slow = -1;
+				gids[0] = asciiGid[c0];
+				pensEm[0] = 0;
+				if (kern) {
+					for (let i = 1; i < n; i++) {
+						const c = text.charCodeAt(i);
+						if (c >= 128) { slow = i; break; }
+						pen += kern[(prev << 7) | c];
+						gids[i] = asciiGid[c];
+						pensEm[i] = pen;
+						pen += asciiAdv[c];
+						prev = c;
+					}
+				} else {
+					for (let i = 1; i < n; i++) {
+						const c = text.charCodeAt(i);
+						if (c >= 128) { slow = i; break; }
+						gids[i] = asciiGid[c];
+						pensEm[i] = pen;
+						pen += asciiAdv[c];
+						prev = c;
+					}
+				}
+				entry = slow >= 0
+					? this.#layoutSlow(text, slow, gids, pensEm, pen, prev, this, asciiGid[prev], fallbacks, true)
+					: new AsciiShape(this, text, gids, pensEm, n, pen, prev, true);
+			}
+		}
+		this.#storeShape(text, entry, n);
+		return entry;
+	}
+
 	/**
 	 * Cached em-space layout (or width-only entry when `full` is false).
 	 * @param {string} text
@@ -422,26 +860,21 @@ export class SlugFontFace {
 	 * @param {boolean} [full]
 	 */
 	shape(text, fallbacks, full = true) {
+		if (!full) {
+			return { complex: false, singleFace: true, complete: true, count: 0, faces: null, gids: null, pensEm: null, advEm: null, index: null, isSurrogate: null, advanceEm: this.measureEm(text, fallbacks) };
+		}
 		let entry = this.shapes.get(text);
-		if (entry && (!full || entry.faces || entry.complex)) return entry;
+		if (entry) {
+			if (entry instanceof AsciiShape && !entry.complete) this.shapeChars += entry.ensureTo(Infinity);
+			return entry;
+		}
 		entry = this.oldShapes.get(text);
-		if (!entry || (full && !entry.faces && !entry.complex)) {
-			if (COMPLEX_TEXT.test(text)) {
-				entry = { complex: true, count: 0, faces: null, gids: null, pensEm: null, advEm: null, index: null, isSurrogate: null, advanceEm: this.measureComplexEm(text, fallbacks) };
-			} else if (full) {
-				entry = this.layoutSimple(text, fallbacks);
-			} else {
-				entry = { complex: false, count: 0, faces: null, gids: null, pensEm: null, advEm: null, index: null, isSurrogate: null, advanceEm: this.widthEm(text, fallbacks) };
-			}
+		if (entry) {
+			if (entry instanceof AsciiShape && !entry.complete) entry.ensureTo(Infinity);
+			this.#storeShape(text, entry, text.length);
+			return entry;
 		}
-		if (this.shapes.size >= SHAPE_CACHE_ENTRIES || this.shapeChars > SHAPE_CACHE_CHARS) {
-			this.oldShapes = this.shapes;
-			this.shapes = new Map();
-			this.shapeChars = 0;
-		}
-		this.shapes.set(text, entry);
-		this.shapeChars += text.length;
-		return entry;
+		return this.#shapeFull(text, fallbacks);
 	}
 }
 

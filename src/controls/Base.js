@@ -10,7 +10,9 @@ import { Input } from '../input/Input.js';
 export { acceleratorKey };
 
 const NO_MARGIN = Object.freeze(new Margin());
-const asMargin = v => (Array.isArray(v) ? new Margin(...v) : typeof v === 'number' ? Margin.all(v) : v);
+const NO_CHILDREN = Object.freeze([]);
+const MANY = Symbol('many');
+const asMargin = v => (Array.isArray(v) ? new Margin(v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, v[3] ?? 0) : typeof v === 'number' ? Margin.all(v) : v);
 
 const KEY_HANDLERS = {
 	[Key.Tab]: 'onKeyTab', [Key.Space]: 'onKeySpace', [Key.Home]: 'onKeyHome', [Key.End]: 'onKeyEnd',
@@ -57,20 +59,28 @@ export class Base extends Listener {
 		this._canvas = null;
 		this._innerPanel = null;
 		this._skin = null;
-		/** Direct children, back to front. Treat as read-only. */
-		this.children = [];
+		/** Direct children, back to front. Treat as read-only. @type {any[]} */
+		this.children = /** @type {any[]} */ (/** @type {unknown} */ (NO_CHILDREN));
 		this.name = name;
 
 		this._x = 0;
 		this._y = 0;
 		this._w = 10;
 		this._h = 10;
-		this._renderBounds = new Rect(0, 0, 10, 10);
-		this._innerBounds = new Rect(0, 0, 10, 10);
+		this._ix = 0;
+		this._iy = 0;
+		this._iw = 10;
+		this._ih = 10;
+		this._renderBounds = null;
+		this._innerBoundsObj = null;
 		this._padding = NO_MARGIN;
 		this._margin = NO_MARGIN;
 		/** @type {number} */
 		this._dock = Pos.None;
+		/** Number of direct children with `_dock !== Pos.None`. */
+		this._dockedCount = 0;
+		/** Single dirty child when exactly one needs layout, or `MANY` when several do. */
+		this._dirtyChild = null;
 
 		this._hidden = false;
 		this._disabled = false;
@@ -147,8 +157,13 @@ export class Base extends Listener {
 		this._disposed = true;
 		this._canvas?._forgetDelayedDelete(this);
 		const renderer = this._cacheToTexture ? this.#findSkin()?.renderer : null;
-		for (const child of this.children.slice()) child.dispose();
-		this.children.length = 0;
+		if (this.children.length) {
+			for (const child of this.children.slice()) child.dispose();
+			if (this.children !== NO_CHILDREN) this.children.length = 0;
+			this.children = /** @type {any} */ (NO_CHILDREN);
+		}
+		this._dockedCount = 0;
+		this._dirtyChild = null;
 		this._accelerators = null;
 		this.setParent(null);
 		if (State.hoveredControl === this) State.hoveredControl = null;
@@ -215,11 +230,13 @@ export class Base extends Listener {
 	/** @protected */
 	_addChild(child) {
 		if (this._innerPanel) return this._innerPanel._addChild(child);
-		this.children.push(child);
+		if (this.children === NO_CHILDREN) this.children = [child];
+		else this.children.push(child);
+		if (child._dock !== Pos.None) this._dockedCount++;
 		child._actualParent = this;
 		child.#setCanvas(this._canvas);
 		this._touch();
-		Base.#flagLayout(this);
+		Base.#flagLayout(this, MANY);
 		this.onChildAdded(child);
 	}
 
@@ -227,10 +244,16 @@ export class Base extends Listener {
 	_removeChild(child) {
 		if (this._innerPanel === child) this._innerPanel = null;
 		this._innerPanel?._removeChild(child);
-		const i = this.children.indexOf(child);
-		if (i >= 0) this.children.splice(i, 1);
+		if (this.children !== NO_CHILDREN) {
+			const i = this.children.indexOf(child);
+			if (i >= 0) {
+				this.children.splice(i, 1);
+				if (child._dock !== Pos.None) this._dockedCount--;
+				if (this.children.length === 0) this.children = /** @type {any} */ (NO_CHILDREN);
+			}
+		}
 		this._touch();
-		Base.#flagLayout(this);
+		Base.#flagLayout(this, MANY);
 		this.onChildRemoved(child);
 		this._markDirty();
 	}
@@ -332,9 +355,17 @@ export class Base extends Listener {
 	get bounds() { return new Rect(this._x, this._y, this._w, this._h); }
 	set bounds(r) { this.setBounds(r.x, r.y, r.w, r.h); }
 	/** Bounds in this control's own space: (0, 0, width, height). Do not modify. */
-	get renderBounds() { return this._renderBounds; }
+	get renderBounds() {
+		const r = this._renderBounds;
+		if (r) { r.w = this._w; r.h = this._h; return r; }
+		return (this._renderBounds = new Rect(0, 0, this._w, this._h));
+	}
 	/** The area left for Fill-docked children after padding and docked siblings. Do not modify. */
-	get innerBounds() { return this._innerBounds; }
+	get innerBounds() {
+		const r = this._innerBoundsObj;
+		if (r) { r.x = this._ix; r.y = this._iy; r.w = this._iw; r.h = this._ih; return r; }
+		return (this._innerBoundsObj = new Rect(this._ix, this._iy, this._iw, this._ih));
+	}
 	get pos() { return new Point(this._x, this._y); }
 	get size() { return new Point(this._w, this._h); }
 
@@ -377,7 +408,7 @@ export class Base extends Listener {
 
 	onBoundsChanged(_oldX, _oldY, oldW, oldH) {
 		this._parent?.onChildBoundsChanged(this);
-		this._renderBounds.set(0, 0, this._w, this._h);
+		if (this._renderBounds) this._renderBounds.set(0, 0, this._w, this._h);
 		if (this._w !== oldW || this._h !== oldH) {
 			this.invalidate();
 			this.redraw();
@@ -400,8 +431,8 @@ export class Base extends Listener {
 	/** @param {import('../core/types.js').MarginLike} value */
 	set margin(value) {
 		const m = asMargin(value);
-		if (this._margin.equals(m)) return;
-		this._margin = Object.freeze(m.clone());
+		if (this._margin === m || this._margin.equals(m)) return;
+		this._margin = Object.isFrozen(m) ? m : Object.freeze(m.clone());
 		this._touch();
 		this.invalidate();
 		this.invalidateParent();
@@ -412,8 +443,8 @@ export class Base extends Listener {
 	/** @param {import('../core/types.js').MarginLike} value */
 	set padding(value) {
 		const p = asMargin(value);
-		if (this._padding.equals(p)) return;
-		this._padding = Object.freeze(p.clone());
+		if (this._padding === p || this._padding.equals(p)) return;
+		this._padding = Object.isFrozen(p) ? p : Object.freeze(p.clone());
 		this._touch();
 		this.invalidate();
 		this.invalidateParent();
@@ -424,7 +455,11 @@ export class Base extends Listener {
 	/** @param {number} value */
 	set dock(value) {
 		if (this._dock === value) return;
+		const wasDocked = this._dock !== Pos.None, nowDocked = value !== Pos.None;
 		this._dock = value;
+		if (wasDocked !== nowDocked && this._actualParent) {
+			this._actualParent._dockedCount += nowDocked ? 1 : -1;
+		}
 		this._touch();
 		this.invalidate();
 		this.invalidateParent();
@@ -432,14 +467,14 @@ export class Base extends Listener {
 
 	/** Aligns this control inside its parent's inner bounds according to `Pos` flags. */
 	position(pos, xPadding = 0, yPadding = 0) {
-		const b = this._parent.innerBounds, m = this._margin;
+		const p = this._parent, bx = p._ix, by = p._iy, bw = p._iw, bh = p._ih, m = this._margin;
 		let x = this._x, y = this._y;
-		if (pos & Pos.Left) x = b.x + xPadding + m.left;
-		if (pos & Pos.Right) x = b.x + (b.w - this._w - xPadding - m.right);
-		if (pos & Pos.CenterH) x = b.x + (b.w - this._w) * 0.5;
-		if (pos & Pos.Top) y = b.y + yPadding;
-		if (pos & Pos.Bottom) y = b.y + (b.h - this._h - yPadding);
-		if (pos & Pos.CenterV) y = b.y + (b.h - this._h) * 0.5;
+		if (pos & Pos.Left) x = bx + xPadding + m.left;
+		if (pos & Pos.Right) x = bx + (bw - this._w - xPadding - m.right);
+		if (pos & Pos.CenterH) x = bx + (bw - this._w) * 0.5;
+		if (pos & Pos.Top) y = by + yPadding;
+		if (pos & Pos.Bottom) y = by + (bh - this._h - yPadding);
+		if (pos & Pos.CenterV) y = by + (bh - this._h) * 0.5;
 		this.setPos(x, y);
 	}
 
@@ -458,13 +493,14 @@ export class Base extends Listener {
 	/** The front-most control containing the point (given in this control's space). */
 	getControlAt(x, y, onlyIfMouseEnabled = true) {
 		if (this._hidden || x < 0 || y < 0 || x >= this._w || y >= this._h) return null;
-		const kids = this.children;
+		const kids = this.children, defaultHit = Base.prototype.getControlAt;
 		for (let i = kids.length - 1; i >= 0; i--) {
 			const child = kids[i];
-			const cx = x - child._x, cy = y - child._y;
+			if (child._hidden) continue;
+			const cy = y - child._y, cx = x - child._x;
 			// The test every control starts with, made here for the ones that have not changed it:
 			// among thousands of children, the point is in very few.
-			if ((cx < 0 || cy < 0 || cx >= child._w || cy >= child._h) && child.getControlAt === Base.prototype.getControlAt) continue;
+			if ((cy < 0 || cy >= child._h || cx < 0 || cx >= child._w) && child.getControlAt === defaultHit) continue;
 			const found = child.getControlAt(cx, cy, onlyIfMouseEnabled);
 			if (found) return found;
 		}
@@ -505,24 +541,36 @@ export class Base extends Listener {
 	 */
 	_touch() {
 		// What contains it may arrange itself by where its children are and how big.
-		Base.#flagLayout(this._actualParent ?? this._parent);
+		Base.#flagLayout(this._actualParent ?? this._parent, this);
 		const canvas = this._canvas;
 		if (canvas && !canvas._layoutWanted && this.visible) canvas._layoutWanted = true;
 	}
 
 	/**
 	 * Marks `from` and everything above it as having something for the next layout pass to
-	 * visit. Whatever is marked has all its ancestors marked, so this stops at the first one
-	 * that already is: a control invalidated every frame costs one step, not the tree's depth.
+	 * visit, remembering when only a single direct child is dirty so `recurseLayout()` can
+	 * jump straight to it in O(1) instead of scanning thousands of siblings.
+	 * @param {Base|null} from
+	 * @param {Base|symbol} [child]
 	 */
-	static #flagLayout(from) {
-		for (let c = from; c && !c._layoutBelow; c = c._actualParent ?? c._parent) c._layoutBelow = true;
+	static #flagLayout(from, child = MANY) {
+		for (let c = from, src = child; c; src = c, c = c._actualParent ?? c._parent) {
+			if (!c._layoutBelow) {
+				c._layoutBelow = true;
+				c._dirtyChild = src;
+			} else if (c._dirtyChild !== src) {
+				c._dirtyChild = MANY;
+				break;
+			} else {
+				break;
+			}
+		}
 	}
 
 	/** Asks for layout() to run again on this control. */
 	invalidate() {
 		this._needsLayout = true;
-		Base.#flagLayout(this._actualParent ?? this._parent);
+		Base.#flagLayout(this._actualParent ?? this._parent, this);
 		this._markDirty();
 		// Routine invalidations issued from inside a layout pass only take effect
 		// if something really changes (see _touch), which keeps layout from looping.
@@ -550,19 +598,27 @@ export class Base extends Listener {
 	 * bounds (position()) would otherwise go by the room there was at the previous pass: a
 	 * control resized in the last pass of a frame kept such children where the old size put them.
 	 */
+	#setInnerBounds(x, y, w, h) {
+		this._ix = x; this._iy = y; this._iw = w; this._ih = h;
+		if (this._innerBoundsObj) this._innerBoundsObj.set(x, y, w, h);
+	}
+
 	#measureInner() {
-		const pad = this._padding, kids = this.children;
+		const pad = this._padding;
 		let x = pad.left, y = pad.top, w = this._w - pad.left - pad.right, h = this._h - pad.top - pad.bottom;
-		for (let i = 0; i < kids.length; i++) {
-			const child = kids[i], dock = child._dock;
-			if (child._hidden || !dock || dock & Pos.Fill) continue;
-			const m = child._margin;
-			if (dock & Pos.Top) { const used = m.top + m.bottom + child._h; y += used; h -= used; }
-			if (dock & Pos.Left) { const used = m.left + m.right + child._w; x += used; w -= used; }
-			if (dock & Pos.Right) w -= m.left + m.right + child._w;
-			if (dock & Pos.Bottom) h -= m.top + m.bottom + child._h;
+		if (this._dockedCount) {
+			const kids = this.children;
+			for (let i = 0; i < kids.length; i++) {
+				const child = kids[i], dock = child._dock;
+				if (child._hidden || !dock || dock & Pos.Fill) continue;
+				const m = child._margin;
+				if (dock & Pos.Top) { const used = m.top + m.bottom + child._h; y += used; h -= used; }
+				if (dock & Pos.Left) { const used = m.left + m.right + child._w; x += used; w -= used; }
+				if (dock & Pos.Right) w -= m.left + m.right + child._w;
+				if (dock & Pos.Bottom) h -= m.top + m.bottom + child._h;
+			}
 		}
-		this._innerBounds.set(x, y, w, h);
+		this.#setInnerBounds(x, y, w, h);
 	}
 
 	/**
@@ -582,13 +638,22 @@ export class Base extends Listener {
 		const ran = this._needsLayout;
 		if (!ran && !forced && !this._layoutBelow && !State.fullLayout) return;
 		// Cleared before anything runs: what is invalidated from here on sets it again.
+		const dirty = this._dirtyChild;
 		this._layoutBelow = false;
+		this._dirtyChild = null;
 		if (ran) {
 			this._needsLayout = false;
 			this.#measureInner();
 			this.layout(skin);
 		}
 		const visit = ran || State.fullLayout;
+
+		// Fast O(1) path: no docked children, own layout didn't run, and at most one dirty child.
+		if (!visit && !this._dockedCount && dirty !== MANY) {
+			if (dirty && !dirty._hidden && dirty._actualParent === this) dirty.recurseLayout(skin, false);
+			if (this.postLayout !== Base.prototype.postLayout) this.postLayout(skin);
+			return;
+		}
 
 		const pad = this._padding, kids = this.children;
 		let bx = pad.left, by = pad.top;
@@ -626,7 +691,7 @@ export class Base extends Listener {
 			child.recurseLayout(skin, visit);
 		}
 
-		this._innerBounds.set(bx, by, bw, bh);
+		this.#setInnerBounds(bx, by, bw, bh);
 
 		if (fill) {
 			for (let i = 0; i < kids.length; i++) {
@@ -845,7 +910,7 @@ export class Base extends Listener {
 		if (this._hidden === hidden) return;
 		this._hidden = hidden;
 		this._needsLayout = true;
-		Base.#flagLayout(this._actualParent ?? this._parent);
+		Base.#flagLayout(this._actualParent ?? this._parent, this);
 		this.redraw();
 		// Showing or hiding changes what surrounds the control, whichever way it went.
 		const parent = this._actualParent ?? this._parent, canvas = this._canvas;

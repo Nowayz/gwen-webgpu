@@ -25,19 +25,27 @@ export declare class Base extends Listener {
     _canvas: any;
     _innerPanel: any;
     _skin: any;
-    /** Direct children, back to front. Treat as read-only. */
+    /** Direct children, back to front. Treat as read-only. @type {any[]} */
     children: any[];
     name: string;
     _x: number;
     _y: number;
     _w: number;
     _h: number;
+    _ix: number;
+    _iy: number;
+    _iw: number;
+    _ih: number;
     _renderBounds: Rect;
-    _innerBounds: Rect;
+    _innerBoundsObj: Rect;
     _padding: Readonly<Margin>;
     _margin: Readonly<Margin>;
     /** @type {number} */
     _dock: number;
+    /** Number of direct children with `_dock !== Pos.None`. */
+    _dockedCount: number;
+    /** Single dirty child when exactly one needs layout, or `MANY` when several do. */
+    _dirtyChild: any;
     _hidden: boolean;
     _disabled: boolean;
     _drawBackground: boolean;

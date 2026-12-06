@@ -1,9 +1,11 @@
-import { Color, CursorType, Key, Pos } from '../core/types.js';
+import { Color, CursorType, Key, Margin, Pos } from '../core/types.js';
 import { Event } from '../core/Event.js';
 import { State } from '../core/State.js';
 import { Input } from '../input/Input.js';
 import { Label } from './Label.js';
 import { ImagePanel } from './ImagePanel.js';
+
+const BUTTON_TEXT_PADDING = Object.freeze(new Margin(3, 0, 3, 0));
 
 /** A push or toggle button (Gwen::Controls::Button). */
 export class Button extends Label {
@@ -18,20 +20,45 @@ export class Button extends Label {
 		/** A toggle button flips its toggleState on every press. */
 		this.isToggle = false;
 
-		this.onPress = new Event();
-		this.onRightPress = new Event();
-		this.onDown = new Event();
-		this.onUp = new Event();
-		this.onDoubleClick = new Event();
-		this.onToggle = new Event();
-		this.onToggleOn = new Event();
-		this.onToggleOff = new Event();
+		this._onPress = null;
+		this._onRightPress = null;
+		this._onDown = null;
+		this._onUp = null;
+		this._onDoubleClick = null;
+		this._onToggle = null;
+		this._onToggleOn = null;
+		this._onToggleOff = null;
 
 		this.mouseInputEnabled = true;
 		this.setSize(100, 20);
 		this.alignment = Pos.Center;
-		this.set({ textPadding: [3, 0, 3, 0] });
+		this.textPadding = BUTTON_TEXT_PADDING;
 	}
+
+	/** @returns {Event} */
+	get onPress() { return (this._onPress ??= new Event()); }
+	set onPress(e) { this._onPress = e; }
+	/** @returns {Event} */
+	get onRightPress() { return (this._onRightPress ??= new Event()); }
+	set onRightPress(e) { this._onRightPress = e; }
+	/** @returns {Event} */
+	get onDown() { return (this._onDown ??= new Event()); }
+	set onDown(e) { this._onDown = e; }
+	/** @returns {Event} */
+	get onUp() { return (this._onUp ??= new Event()); }
+	set onUp(e) { this._onUp = e; }
+	/** @returns {Event} */
+	get onDoubleClick() { return (this._onDoubleClick ??= new Event()); }
+	set onDoubleClick(e) { this._onDoubleClick = e; }
+	/** @returns {Event} */
+	get onToggle() { return (this._onToggle ??= new Event()); }
+	set onToggle(e) { this._onToggle = e; }
+	/** @returns {Event} */
+	get onToggleOn() { return (this._onToggleOn ??= new Event()); }
+	set onToggleOn(e) { this._onToggleOn = e; }
+	/** @returns {Event} */
+	get onToggleOff() { return (this._onToggleOff ??= new Event()); }
+	set onToggleOff(e) { this._onToggleOff = e; }
 
 	/**
 	 * Held down with the cursor still on the button. While a button is held it
@@ -58,12 +85,12 @@ export class Button extends Label {
 		if (down) {
 			this.setDepressed(true);
 			State.mouseFocus = this;
-			this.onDown.call(this);
+			this._onDown?.call(this);
 		} else {
 			if (this.isArmed) press.call(this);
 			this.setDepressed(false);
 			State.mouseFocus = null;
-			this.onUp.call(this);
+			this._onUp?.call(this);
 		}
 	}
 
@@ -73,7 +100,7 @@ export class Button extends Label {
 	onMouseDoubleClickLeft(x, y) {
 		if (this.disabled) return;
 		this.onMouseClickLeft(x, y, true);
-		this.onDoubleClick.call(this);
+		this._onDoubleClick?.call(this);
 	}
 
 	// Space presses the button when it is let go, once however long it was held, and only if
@@ -93,10 +120,10 @@ export class Button extends Label {
 	/** Activates the button, exactly as a click would. */
 	press() {
 		if (this.isToggle) this.toggleState = !this._toggleState;
-		this.onPress.call(this);
+		this._onPress?.call(this);
 	}
 
-	rightPress() { this.onRightPress.call(this); }
+	rightPress() { this._onRightPress?.call(this); }
 	acceleratePressed() { this.press(); }
 	doAction() { this.press(); }
 	setAction(fn, owner, data) { this.onPress.add(fn, owner, data); }
@@ -116,8 +143,8 @@ export class Button extends Label {
 		b = !!b;
 		if (this._toggleState === b) return;
 		this._toggleState = b;
-		this.onToggle.call(this);
-		(b ? this.onToggleOn : this.onToggleOff).call(this);
+		this._onToggle?.call(this);
+		(b ? this._onToggleOn : this._onToggleOff)?.call(this);
 		this.redraw();
 	}
 	toggle() { this.toggleState = !this._toggleState; }

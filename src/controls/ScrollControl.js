@@ -48,6 +48,9 @@ export class ScrollControl extends Base {
 		// Size of the content at the last update; larger than the inner panel when it is scaled.
 		this._extentW = 0;
 		this._extentH = 0;
+		this._extentValid = false;
+		this._cachedExtentW = 0;
+		this._cachedExtentH = 0;
 
 		this._vbar = new VerticalScrollBar(this);
 		this._vbar.dock = Pos.Right;
@@ -220,7 +223,8 @@ export class ScrollControl extends Base {
 
 	/** True when every child is docked, in which case the inner panel simply fills the control. */
 	get contentsAreDocked() {
-		return !!this._innerPanel && this._innerPanel.children.every(child => child.dock !== Pos.None);
+		const inner = this._innerPanel;
+		return !!inner && inner._dockedCount === inner.children.length;
 	}
 
 	/**
@@ -233,17 +237,25 @@ export class ScrollControl extends Base {
 	 */
 	contentExtent() {
 		let w = 0, h = 0, farW = 0, farH = 0;
-		for (const child of this._innerPanel.children) {
-			if (child.hidden) continue;
-			const dock = child.dock, m = child.margin;
+		const kids = this._innerPanel.children;
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i];
+			if (child._hidden) continue;
+			const dock = child._dock, m = child._margin;
 			if (dock === Pos.None) {
-				w = Math.max(w, child.right);
-				h = Math.max(h, child.bottom);
-			} else if (dock === Pos.Top) h = Math.max(h, child.bottom);
-			else if (dock === Pos.Left) w = Math.max(w, child.right);
+				const r = child._x + child._w + m.right, b = child._y + child._h + m.bottom;
+				if (r > w) w = r;
+				if (b > h) h = b;
+			} else if (dock === Pos.Top) {
+				const b = child._y + child._h + m.bottom;
+				if (b > h) h = b;
+			} else if (dock === Pos.Left) {
+				const r = child._x + child._w + m.right;
+				if (r > w) w = r;
+			}
 			// Docked to the far edges, a child is placed from the panel's size: only its own size is known.
-			else if (dock === Pos.Bottom) farH += child.height + m.top + m.bottom;
-			else if (dock === Pos.Right) farW += child.width + m.left + m.right;
+			else if (dock === Pos.Bottom) farH += child._h + m.top + m.bottom;
+			else if (dock === Pos.Right) farW += child._w + m.left + m.right;
 		}
 		return [w + farW, h + farH];
 	}
@@ -251,18 +263,29 @@ export class ScrollControl extends Base {
 	updateScrollBars() {
 		const inner = this._innerPanel, vbar = this._vbar, hbar = this._hbar;
 		if (!inner) return;
+		const wasStale = this._stale;
 		this._stale = false;
-		const f = this._frame, [W, H] = this.#area;
+		const f = this._frame, W = this._w - f * 2, H = this._h - f * 2;
 		if (this.contentsAreDocked) {
 			vbar.hidden = true;
 			hbar.hidden = true;
 			this._rangeX = this._rangeY = 0;
 			this._extentW = this._extentH = 0;
+			this._extentValid = false;
 			inner.setBounds(f, f, W, H);
 			return;
 		}
 
-		const [contentW, contentH] = this.contentExtent();
+		let contentW, contentH;
+		if (!wasStale && this._extentValid && !inner._layoutBelow && !inner._needsLayout && this.contentExtent === ScrollControl.prototype.contentExtent) {
+			contentW = this._cachedExtentW;
+			contentH = this._cachedExtentH;
+		} else {
+			[contentW, contentH] = this.contentExtent();
+			this._cachedExtentW = contentW;
+			this._cachedExtentH = contentH;
+			this._extentValid = true;
+		}
 		this._extentW = contentW;
 		this._extentH = contentH;
 		const canV = this._canScrollV, canH = this._canScrollH;

@@ -3,12 +3,20 @@ import { Base } from './Base.js';
 import { Button } from './Button.js';
 import { ScrollControl } from './ScrollControl.js';
 declare class OpenToggleButton extends Button {
+    _node: any;
     constructor(parent: any);
+    get toggleState(): boolean;
+    set toggleState(b: boolean);
     renderFocus(_skin: any): void;
     render(skin: any): void;
 }
 declare class TreeNodeText extends Button {
+    _node: any;
     constructor(parent: any);
+    onMouseClickLeft(x: any, y: any, down: any): void;
+    onMouseClickRight(x: any, y: any, down: any): void;
+    onMouseDoubleClickLeft(x: any, y: any): void;
+    rightPress(): void;
     updateColours(): void;
 }
 /** One expandable entry of a tree (Gwen::Controls::TreeNode). */
@@ -19,12 +27,33 @@ export declare class TreeNode extends Base {
     _root: boolean;
     _selected: boolean;
     selectable: boolean;
-    onNamePress: Event;
-    onRightPress: Event;
-    onSelectChange: Event;
-    onSelect: Event;
-    onUnselect: Event;
+    _onNamePress: Event;
+    _onRightPress: Event;
+    _onSelectChange: Event;
+    _onSelect: Event;
+    _onUnselect: Event;
     constructor(parent: any, name: any);
+    /** @returns {Event} */
+    get onNamePress(): Event;
+    set onNamePress(e: Event);
+    /** @returns {Event} */
+    get onRightPress(): Event;
+    set onRightPress(e: Event);
+    /** @returns {Event} */
+    get onSelectChange(): Event;
+    set onSelectChange(e: Event);
+    /** @returns {Event} */
+    get onSelect(): Event;
+    set onSelect(e: Event);
+    /** @returns {Event} */
+    get onUnselect(): Event;
+    set onUnselect(e: Event);
+    /** @internal */
+    _titleDown(): void;
+    /** @internal */
+    _titleDoubleClick(): void;
+    /** @internal */
+    _titleRightPress(): void;
     /** @protected Creates the child controls; TreeControl replaces this. */
     protected _build(): void;
     render(skin: any): void;
@@ -64,7 +93,9 @@ export declare class TreeControl extends TreeNode {
     postLayout(_skin: any): void;
     onChildBoundsChanged(_child: any): void;
     clear(): void;
+    /** @internal */
+    _beforeNodePress(_node: any): void;
     /** @protected */
-    protected onNodeAdded(node: any): void;
+    protected onNodeAdded(_node: any): void;
 }
 export {};

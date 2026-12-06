@@ -13,6 +13,7 @@ const charClass = ch => (!ch || /\s/.test(ch) ? 0 : /[\p{L}\p{N}_]/u.test(ch) ? 
 
 class CaretBlink extends Animation {
 	think() { this.control.updateCaretBlink(); }
+	get finished() { return !this.control || this.control.disposed || !this.control.hasFocus; }
 }
 
 /**
@@ -58,7 +59,6 @@ export class TextBox extends Label {
 		this.addAccelerator('Ctrl + Z', this.undo);
 		this.addAccelerator('Ctrl + Y', this.redo);
 		this.addAccelerator('Ctrl + Shift + Z', this.redo);
-		Anim.add(this, new CaretBlink());
 	}
 
 	get needsInputChars() { return true; }
@@ -416,6 +416,14 @@ export class TextBox extends Label {
 
 	// ------------------------------------------------------------------------------------------
 	// caret & rendering
+
+	onKeyboardFocus() {
+		super.onKeyboardFocus();
+		this._caretVisible = true;
+		this._nextCaretChange = Platform.now() + 0.53;
+		Anim.stop(this, CaretBlink);
+		Anim.add(this, new CaretBlink());
+	}
 
 	updateCaretBlink() {
 		const now = Platform.now();

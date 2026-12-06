@@ -161,12 +161,19 @@ export const Anim = {
 	},
 
 	think() {
+		if (!this.running.size) return;
 		for (const [control, list] of this.running) {
-			// Iterate over a snapshot: an animation may add another or delete its control.
 			let anyFinished = false;
-			for (const anim of [...list]) {
+			if (list.length === 1) {
+				const anim = list[0];
 				anim.think();
-				anyFinished ||= anim.finished;
+				anyFinished = anim.finished;
+			} else {
+				// Iterate over a snapshot: an animation may add another or delete its control.
+				for (const anim of [...list]) {
+					anim.think();
+					anyFinished ||= anim.finished;
+				}
 			}
 			if (!anyFinished) continue;
 			const current = this.running.get(control);

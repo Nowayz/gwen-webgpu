@@ -250,8 +250,11 @@ export class DropDown extends Button {
 	/** The items, when they were given as an array. */
 	get items() { return this._items; }
 	set items(list) {
-		this._items = list ?? [];
-		this.#set(this._items.length, i => { const v = this._items[i]; return String(v?.text ?? v ?? ''); });
+		const arr = (this._items = list ?? []);
+		this.#set(arr.length, i => {
+			const v = arr[i];
+			return typeof v === 'string' ? v : String(v?.text ?? v ?? '');
+		});
 	}
 
 	/** Shows `count` items whose texts `getText(index)` gives: nothing is made per item. */
@@ -264,7 +267,7 @@ export class DropDown extends Button {
 		this._count = Math.max(0, Math.floor(count));
 		this._getText = getText;
 		if (this._selected >= this._count) this._selected = -1;
-		this._popup?.list.setModel({ count: this._count, value: row => this._getText(row) });
+		this._popup?.list.setModel({ count: this._count, value: getText });
 		this.#show();
 	}
 
@@ -303,7 +306,7 @@ export class DropDown extends Button {
 		if (!this._popup) {
 			const popup = (this._popup = new PickerPopup(canvas));
 			popup.list.columns = [{}];
-			popup.list.setModel({ count: this._count, value: row => this._getText(row) });
+			popup.list.setModel({ count: this._count, value: this._getText });
 			popup._typed = text => { popup.list.filter = text; popup.list.restart(); };
 			popup.onChoose.add((_p, { row }) => this.#choose(row));
 			popup.onClose.add(() => { this.redraw(); if (popup.box.hasFocus || popup.containsFocus) this.focus(); });

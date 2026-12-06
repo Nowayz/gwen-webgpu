@@ -12,15 +12,39 @@ export declare class Button extends Label {
     _toggleState: boolean;
     /** A toggle button flips its toggleState on every press. */
     isToggle: boolean;
-    onPress: Event;
-    onRightPress: Event;
-    onDown: Event;
-    onUp: Event;
-    onDoubleClick: Event;
-    onToggle: Event;
-    onToggleOn: Event;
-    onToggleOff: Event;
+    _onPress: Event;
+    _onRightPress: Event;
+    _onDown: Event;
+    _onUp: Event;
+    _onDoubleClick: Event;
+    _onToggle: Event;
+    _onToggleOn: Event;
+    _onToggleOff: Event;
     constructor(parent: any, name: any);
+    /** @returns {Event} */
+    get onPress(): Event;
+    set onPress(e: Event);
+    /** @returns {Event} */
+    get onRightPress(): Event;
+    set onRightPress(e: Event);
+    /** @returns {Event} */
+    get onDown(): Event;
+    set onDown(e: Event);
+    /** @returns {Event} */
+    get onUp(): Event;
+    set onUp(e: Event);
+    /** @returns {Event} */
+    get onDoubleClick(): Event;
+    set onDoubleClick(e: Event);
+    /** @returns {Event} */
+    get onToggle(): Event;
+    set onToggle(e: Event);
+    /** @returns {Event} */
+    get onToggleOn(): Event;
+    set onToggleOn(e: Event);
+    /** @returns {Event} */
+    get onToggleOff(): Event;
+    set onToggleOff(e: Event);
     /**
      * Held down with the cursor still on the button. While a button is held it
      * captures the mouse, so "hovered" alone would stay true anywhere; GWEN

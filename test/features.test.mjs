@@ -3005,3 +3005,125 @@ test('OpenSlug vector shape cache compiles rounded rects, rings, capsules, arcs,
 
 	cache.destroy();
 });
+
+test('OpenSlug fast paths: lazy prefix shaping, measureEm cache, and packed ASCII natural sort', async () => {
+	const registry = new G.SlugFontRegistry();
+	await registry.loadDefaults();
+	const sans = registry.resolve(new G.Font('Ubuntu, sans-serif', 12));
+	const mono = registry.resolve(new G.Font('ui-monospace, monospace', 11));
+
+	// measureEm matches full shaping across kerned, mono, empty, and non-ASCII inputs.
+	for (const s of ['', 'AV', 'Hello, OpenSlug!', 'cafe\u0301', 'λ → ∞']) {
+		assert.ok(Math.abs(sans.measureEm(s, []) - sans.shape(s, [], false).advanceEm) < 1e-9, `sans measureEm("${s}")`);
+		assert.ok(Math.abs(mono.measureEm(s, []) - mono.shape(s, [], false).advanceEm) < 1e-9, `mono measureEm("${s}")`);
+	}
+
+	// Long ASCII lines (>= 512 chars) shape lazily up to maxEm and extend cleanly when scrolled further.
+	const longLine = 'AV_0123456789 '.repeat(120); // 1680 chars
+	const partial = sans.shapeForDraw(longLine, [], 25);
+	assert.equal(partial.primaryFace, sans);
+	assert.equal(partial.complete, false);
+	assert.ok(partial.count > 0 && partial.count < longLine.length, 'only prefix shaped initially');
+	const firstCount = partial.count;
+	partial.ensureTo(120);
+	assert.ok(partial.count > firstCount && partial.count < longLine.length, 'prefix extends on demand');
+	// Full shape() completes the cached entry and lazy getters match full layout.
+	const full = sans.shape(longLine, [], true);
+	assert.equal(full, partial, 'reuses cached AsciiShape');
+	assert.equal(full.complete, true);
+	assert.equal(full.count, longLine.length);
+	assert.ok(Math.abs(full.advanceEm - sans.measureEm(longLine, [])) < 1e-6);
+	assert.equal(full.faces.length, longLine.length);
+	assert.equal(full.advEm.length, longLine.length);
+	assert.equal(full.index.length, longLine.length);
+	assert.equal(full.isSurrogate.length, longLine.length);
+
+	// Packed ASCII natural sort matches sortKey + sortStrings and handles non-ASCII fallback + identity radix sort.
+	const {
+		sortKey, sortStrings, radixSortNumbers, reverseStable,
+		createPackedAscii, appendPackedAscii, unpackAsciiKeys, sortPackedAscii, equalPackedAscii, comparePackedToString,
+	} = await import('../src/core/Sort.js');
+	const samples = ['x10', 'x9', 'X2', 'x02', 'a', 'b', 'file_100.png', 'file_20.png', 'file_2.png', '', '000', '0'];
+	const packed = createPackedAscii(samples.length, 256);
+	for (const s of samples) assert.equal(appendPackedAscii(packed, s), true);
+	assert.equal(appendPackedAscii(packed, 'café'), false, 'non-ASCII triggers fallback without corrupting count');
+	assert.equal(packed.count, samples.length);
+	const perm = new Uint32Array(samples.length);
+	sortPackedAscii(perm, packed, true);
+	const keys = samples.map(s => sortKey(s));
+	const expected = Uint32Array.from({ length: samples.length }, (_, i) => i);
+	sortStrings(expected, keys);
+	assert.deepEqual(perm, expected, 'packed ASCII ascending order matches sortStrings');
+	assert.deepEqual(unpackAsciiKeys(packed, samples.length), keys, 'unpacked keys match sortKey exactly');
+	reverseStable(perm, (a, b) => equalPackedAscii(packed, a, b));
+	reverseStable(expected, (a, b) => keys[a] === keys[b]);
+	assert.deepEqual(perm, expected, 'packed ASCII descending stable reverse matches');
+	for (let i = 0; i < samples.length; i++) {
+		const cmp = comparePackedToString(packed, i, sortKey('file_15.png'));
+		const want = keys[i] < sortKey('file_15.png') ? -1 : keys[i] > sortKey('file_15.png') ? 1 : 0;
+		assert.equal(Math.sign(cmp), want);
+	}
+	// Identity-initialized radixSortNumbers handles NaN, ±0, ±Infinity, and all-equal arrays.
+	const nums = new Float64Array([NaN, -0, 0, Infinity, -Infinity, 42, -42, 42]);
+	for (const desc of [false, true]) {
+		const got = new Uint32Array(nums.length);
+		radixSortNumbers(got, nums, desc, true);
+		const ref = Uint32Array.from({ length: nums.length }, (_, i) => i);
+		radixSortNumbers(ref, nums, desc, false);
+		assert.deepEqual(got, ref, `radixSortNumbers identity=${desc}`);
+	}
+	const eq = new Float64Array([7, 7, 7, 7]);
+	const eqOut = new Uint32Array(4);
+	radixSortNumbers(eqOut, eq, false, true);
+	assert.deepEqual(eqOut, new Uint32Array([0, 1, 2, 3]), 'all-equal constant pass preserves identity order');
+});
+
+test('DataGrid and DropDown fast filters and packed sort insertion handle ASCII and non-ASCII', () => {
+	const grid = new G.DataGrid(canvas);
+	grid.setBounds(10, 10, 400, 240);
+	grid.columns = [
+		{ title: 'Name', key: 'name', width: 160 },
+		{ title: 'Code', key: 'code', width: 100 },
+		{ title: 'Size', key: 'size', width: 100, format: v => `${v} KB` },
+	];
+	grid.filterBudget = Infinity;
+	grid.rows = [
+		{ name: 'shader_10', code: 107, size: 50 },
+		{ name: 'shader_2', code: 200, size: 70 },
+		{ name: 'shader_1', code: 300, size: 12 },
+	];
+	settle();
+	// Identity narrowing: 's' matches 100% of rows, then narrowing to 'shader_1' skips identity buffer.
+	grid.filter = 's'; settle();
+	assert.equal(grid.rowCount, 3);
+	grid.filter = 'shader_1'; settle();
+	assert.equal(grid.rowCount, 2);
+	// Case-invariant ASCII filter (no letters): hits both numeric column and formatted column.
+	grid.filter = '7'; settle();
+	assert.equal(grid.rowCount, 2, 'matches code 107 and formatted "70 KB"');
+	grid.filter = null; settle();
+
+	// Sort ASCII column (packed), flip direction, insert ASCII row, then insert non-ASCII row (unpack fallback).
+	const names = () => Array.from({ length: grid.rowCount }, (_, i) => grid.getRow(i).name);
+	grid.sortBy('name', 1); settle();
+	assert.deepEqual(names(), ['shader_1', 'shader_2', 'shader_10']);
+	grid.sortBy('name', -1); settle();
+	assert.deepEqual(names(), ['shader_10', 'shader_2', 'shader_1']);
+	grid.addRow({ name: 'shader_3', code: 400, size: 30 }); settle();
+	assert.deepEqual(names(), ['shader_10', 'shader_3', 'shader_2', 'shader_1']);
+	grid.addRow({ name: 'shäd_5', code: 500, size: 40 }); settle();
+	assert.equal(grid.rowCount, 5);
+	assert.equal(grid.getRow(0).name, 'shader_10');
+
+	// DropDown single-source model with digit filter (case-invariant) and letter filter.
+	const drop = new G.DropDown(canvas);
+	drop.setBounds(10, 260, 180, 22);
+	drop.setItems(100, i => `choice ${i}`);
+	settle();
+	drop.open(); settle();
+	canvas.inputCharacter('7'); settle();
+	assert.equal(drop._popup.list.rowCount, 19, '0..99 contains 19 numbers with digit 7');
+	drop.close();
+	grid.dispose();
+	drop.dispose();
+});

@@ -9,6 +9,7 @@ import { SearchBox } from './SearchBox.js';
 import { VirtualList } from './VirtualList.js';
 
 const LEVELS = ['error', 'warn', 'info', 'debug'];
+const LEVEL_BIT = { error: 1, warn: 2, info: 4, debug: 8 };
 const LEVEL_TITLES = { error: 'Errors', warn: 'Warnings', info: 'Info', debug: 'Debug' };
 /** Height of the controls in the tool bar. */
 const BAR_HEIGHT = 21;
@@ -144,12 +145,15 @@ export class Console extends Base {
 		this._view = [];
 		this._seq = 0;
 		this._levels = new Set(LEVELS);
+		this._levelMask = 15;
 		this._filterText = '';
+		this._filterLower = '';
+		this._filterRegex = null;
 		this._selection = new Set();
 		this._cursor = -1;
 		this._anchor = -1;
 		this._counts = { error: 0, warn: 0, info: 0, debug: 0 };
-		this._countsShown = '';
+		this._shownCounts = { error: 0, warn: 0, info: 0, debug: 0 };
 		this.onEntryActivated = new Event();
 		this.onEntryAdded = new Event();
 
@@ -193,26 +197,29 @@ export class Console extends Base {
 
 	/** Adds a message; `level` is 'error', 'warn', 'info' (default) or 'debug'. */
 	log(text, level = 'info') {
-		if (!LEVELS.includes(level)) level = 'info';
-		text = String(text ?? '');
-		const last = this._entries.at(-1);
+		if (level !== 'info' && level !== 'warn' && level !== 'error' && level !== 'debug') level = 'info';
+		if (typeof text !== 'string') text = String(text ?? '');
+		const entries = this._entries;
+		const last = entries.length ? entries[entries.length - 1] : undefined;
 		this._counts[level]++;
 		if (this.collapseRepeats && last && last.text === text && last.level === level) {
 			last.count++;
 			last.time = Date.now();
 			this._list.refreshRow(this._view.length - 1);
 			this._list.redraw();
-			this.#afterAdd(last);
+			this.#afterAdd(last, true);
 			return last;
 		}
-		const entry = { text, line: text.replace(/\r?\n/g, ' ⏎ '), level, time: Date.now(), count: 1, seq: this._seq++ };
-		this._entries.push(entry);
-		if (this.#passes(entry)) {
+		const line = text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0 ? text.replace(/\r?\n/g, ' ⏎ ') : text;
+		const entry = { text, line, level, time: Date.now(), count: 1, seq: this._seq++ };
+		entries.push(entry);
+		const passed = (this._levelMask === 15 && !this._filterText) || this.#passes(entry);
+		if (passed) {
 			this._view.push(entry);
 			this._list.setRowCount(this._view.length, true);
 		}
-		this.#trim();
-		this.#afterAdd(entry);
+		if (entries.length > this.maxEntries + Math.max(16, this.maxEntries >> 4)) this.#trim();
+		this.#afterAdd(entry, passed);
 		return entry;
 	}
 	info(text) { return this.log(text, 'info'); }
@@ -220,10 +227,10 @@ export class Console extends Base {
 	error(text) { return this.log(text, 'error'); }
 	debug(text) { return this.log(text, 'debug'); }
 
-	#afterAdd(entry) {
-		this._list.invalidate();
+	#afterAdd(entry, listChanged) {
+		if (listChanged && !this._list._needsLayout) this._list.invalidate();
 		this.#updateCounts();
-		this.onEntryAdded.call(this, { entry });
+		if (this.onEntryAdded.hasListeners) this.onEntryAdded.call(this, { entry });
 	}
 
 	/** Drops the oldest entries, in batches, once there are too many. */
@@ -231,18 +238,24 @@ export class Console extends Base {
 		const max = this.maxEntries, entries = this._entries;
 		if (entries.length <= max + Math.max(16, max >> 4)) return;
 		const drop = entries.length - max, firstKept = entries[drop].seq;
-		for (const e of entries.slice(0, drop)) {
-			this._counts[e.level] -= e.count;
-			this._selection.delete(e);
+		const counts = this._counts, sel = this._selection;
+		for (let i = 0; i < drop; i++) {
+			const e = entries[i];
+			counts[e.level] -= e.count;
+			if (sel.size) sel.delete(e);
 		}
 		entries.splice(0, drop);
-		const gone = this._view.findIndex(e => e.seq >= firstKept);
-		const removed = gone < 0 ? this._view.length : gone;
+		const view = this._view;
+		let gone = -1;
+		for (let i = 0; i < view.length; i++) {
+			if (view[i].seq >= firstKept) { gone = i; break; }
+		}
+		const removed = gone < 0 ? view.length : gone;
 		if (removed) {
-			this._view.splice(0, removed);
+			view.splice(0, removed);
 			this._cursor = Math.max(-1, this._cursor - removed);
 			this._anchor = Math.max(-1, this._anchor - removed);
-			this._list.rowCount = this._view.length;
+			this._list.rowCount = view.length;
 			this._list.refresh();
 		}
 	}
@@ -273,17 +286,17 @@ export class Console extends Base {
 	}
 
 	#updateCounts() {
-		const key = LEVELS.map(l => this._counts[l]).join(',');
-		if (key === this._countsShown) return;
-		this._countsShown = key;
-		for (const level of LEVELS) {
-			const b = this._levelButtons[level], n = this._counts[level];
-			const text = n ? `${LEVEL_TITLES[level]} ${n > 999 ? '999+' : n}` : LEVEL_TITLES[level];
-			if (b.text !== text) {
-				b.text = text;
-				fitButton(b);
-			}
-		}
+		const c = this._counts, s = this._shownCounts;
+		const e = c.error > 999 ? 1000 : c.error;
+		const w = c.warn > 999 ? 1000 : c.warn;
+		const i = c.info > 999 ? 1000 : c.info;
+		const d = c.debug > 999 ? 1000 : c.debug;
+		if (e === s.error && w === s.warn && i === s.info && d === s.debug) return;
+		const btns = this._levelButtons;
+		if (e !== s.error) { s.error = e; btns.error.text = e ? (e > 999 ? 'Errors 999+' : `Errors ${e}`) : 'Errors'; fitButton(btns.error); }
+		if (w !== s.warn) { s.warn = w; btns.warn.text = w ? (w > 999 ? 'Warnings 999+' : `Warnings ${w}`) : 'Warnings'; fitButton(btns.warn); }
+		if (i !== s.info) { s.info = i; btns.info.text = i ? (i > 999 ? 'Info 999+' : `Info ${i}`) : 'Info'; fitButton(btns.info); }
+		if (d !== s.debug) { s.debug = d; btns.debug.text = d ? (d > 999 ? 'Debug 999+' : `Debug ${d}`) : 'Debug'; fitButton(btns.debug); }
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -294,28 +307,54 @@ export class Console extends Base {
 		t = String(t ?? '').trim();
 		if (t === this._filterText) return;
 		this._filterText = t;
+		this._filterLower = t.toLowerCase();
+		this._filterRegex = t && /^[\x20-\x7e]*$/.test(t) ? new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
 		this.#rebuild();
 	}
 
 	isLevelVisible(level) { return this._levels.has(level); }
 	setLevelVisible(level, visible) {
 		if (visible === this._levels.has(level)) return;
-		if (visible) this._levels.add(level); else this._levels.delete(level);
+		const bit = LEVEL_BIT[level] ?? 0;
+		if (visible) { this._levels.add(level); this._levelMask |= bit; }
+		else { this._levels.delete(level); this._levelMask &= ~bit; }
 		const b = this._levelButtons[level];
 		if (b && b.toggleState !== visible) b.toggleState = visible;
 		this.#rebuild();
 	}
 
 	#passes(e) {
-		if (!this._levels.has(e.level)) return false;
-		return !this._filterText || e.text.toLowerCase().includes(this._filterText.toLowerCase());
+		if (!(this._levelMask & (LEVEL_BIT[e.level] ?? 0))) return false;
+		if (!this._filterText) return true;
+		return this._filterRegex ? this._filterRegex.test(e.text) : e.text.toLowerCase().includes(this._filterLower);
 	}
 
 	#rebuild() {
 		const cursor = this._view[this._cursor];
-		this._view = this._entries.filter(e => this.#passes(e));
-		this._cursor = this._anchor = cursor ? this._view.indexOf(cursor) : -1;
-		this._list.rowCount = this._view.length;
+		const entries = this._entries, n = entries.length, mask = this._levelMask;
+		const re = this._filterRegex, lower = this._filterLower, hasFilter = this._filterText.length > 0;
+		let out;
+		if (mask === 15 && !hasFilter) {
+			out = entries.slice();
+		} else {
+			out = [];
+			if (mask === 15) {
+				if (re) {
+					for (let i = 0; i < n; i++) { const e = entries[i]; if (re.test(e.text)) out.push(e); }
+				} else {
+					for (let i = 0; i < n; i++) { const e = entries[i]; if (e.text.toLowerCase().includes(lower)) out.push(e); }
+				}
+			} else if (!hasFilter) {
+				for (let i = 0; i < n; i++) { const e = entries[i]; if (mask & (LEVEL_BIT[e.level] ?? 0)) out.push(e); }
+			} else if (re) {
+				for (let i = 0; i < n; i++) { const e = entries[i]; if ((mask & (LEVEL_BIT[e.level] ?? 0)) && re.test(e.text)) out.push(e); }
+			} else {
+				for (let i = 0; i < n; i++) { const e = entries[i]; if ((mask & (LEVEL_BIT[e.level] ?? 0)) && e.text.toLowerCase().includes(lower)) out.push(e); }
+			}
+		}
+		this._view = out;
+		this._cursor = this._anchor = cursor ? out.indexOf(cursor) : -1;
+		this._list.rowCount = out.length;
 		this._list.refresh();
 	}
 

@@ -1,4 +1,4 @@
-import { Key, Pos } from '../core/types.js';
+import { Key, Margin, Pos } from '../core/types.js';
 import { Event } from '../core/Event.js';
 import { Input } from '../input/Input.js';
 import { Base } from './Base.js';
@@ -6,11 +6,25 @@ import { Button } from './Button.js';
 import { ScrollControl } from './ScrollControl.js';
 
 const INDENT = 14;
+const TITLE_MARGIN = Object.freeze(new Margin(16, 0, 0, 0));
+const INNER_MARGIN = Object.freeze(new Margin(INDENT, 1, 0, 0));
+const SCROLL_MARGIN = Object.freeze(new Margin(1, 1, 1, 1));
 
 class OpenToggleButton extends Button {
 	constructor(parent) {
 		super(parent);
+		this._node = parent;
 		this.isToggle = true;
+	}
+	get toggleState() { return this._toggleState; }
+	set toggleState(b) {
+		b = !!b;
+		if (this._toggleState === b) return;
+		this._toggleState = b;
+		this._onToggle?.call(this);
+		(b ? this._onToggleOn : this._onToggleOff)?.call(this);
+		this.redraw();
+		if (b) this._node.open(); else this._node.close();
 	}
 	renderFocus(_skin) {}
 	render(skin) { skin.drawTreeButton(this, this._toggleState); }
@@ -19,9 +33,26 @@ class OpenToggleButton extends Button {
 class TreeNodeText extends Button {
 	constructor(parent) {
 		super(parent);
+		this._node = parent;
 		this.alignment = Pos.Left | Pos.CenterV;
 		this.shouldDrawBackground = false;
 		this.height = 16;
+	}
+	onMouseClickLeft(x, y, down) {
+		super.onMouseClickLeft(x, y, down);
+		if (down && !this.disabled) this._node._titleDown();
+	}
+	onMouseClickRight(x, y, down) {
+		super.onMouseClickRight(x, y, down);
+		if (down && !this.disabled) this._node._titleDown();
+	}
+	onMouseDoubleClickLeft(x, y) {
+		super.onMouseDoubleClickLeft(x, y);
+		if (!this.disabled) this._node._titleDoubleClick();
+	}
+	rightPress() {
+		super.rightPress();
+		this._node._titleRightPress();
 	}
 	updateColours() {
 		const skin = this.skin.colors;
@@ -41,34 +72,58 @@ export class TreeNode extends Base {
 		this._root = false;
 		this._selected = false;
 		this.selectable = true;
-		this.onNamePress = new Event();
-		this.onRightPress = new Event();
-		this.onSelectChange = new Event();
-		this.onSelect = new Event();
-		this.onUnselect = new Event();
+		this._onNamePress = null;
+		this._onRightPress = null;
+		this._onSelectChange = null;
+		this._onSelect = null;
+		this._onUnselect = null;
 		this._build();
+	}
+
+	/** @returns {Event} */
+	get onNamePress() { return (this._onNamePress ??= new Event()); }
+	set onNamePress(e) { this._onNamePress = e; }
+	/** @returns {Event} */
+	get onRightPress() { return (this._onRightPress ??= new Event()); }
+	set onRightPress(e) { this._onRightPress = e; }
+	/** @returns {Event} */
+	get onSelectChange() { return (this._onSelectChange ??= new Event()); }
+	set onSelectChange(e) { this._onSelectChange = e; }
+	/** @returns {Event} */
+	get onSelect() { return (this._onSelect ??= new Event()); }
+	set onSelect(e) { this._onSelect = e; }
+	/** @returns {Event} */
+	get onUnselect() { return (this._onUnselect ??= new Event()); }
+	set onUnselect(e) { this._onUnselect = e; }
+
+	/** @internal */
+	_titleDown() {
+		this._treeControl?._beforeNodePress(this);
+		this._onNamePress?.call(this);
+		this.selected = !this._selected;
+	}
+	/** @internal */
+	_titleDoubleClick() {
+		if (this._toggle?.visible) this._toggle.toggle();
+	}
+	/** @internal */
+	_titleRightPress() {
+		this._onRightPress?.call(this);
 	}
 
 	/** @protected Creates the child controls; TreeControl replaces this. */
 	_build() {
 		const toggle = (this._toggle = new OpenToggleButton(this));
 		toggle.setBounds(0, 0, 15, 15);
-		toggle.onToggle.add(() => (toggle.toggleState ? this.open() : this.close()));
 
 		const title = (this._title = new TreeNodeText(this));
 		title.dock = Pos.Top;
-		title.margin = [16, 0, 0, 0];
-		title.onDoubleClick.add(() => { if (toggle.visible) toggle.toggle(); });
-		title.onDown.add(() => {
-			this.onNamePress.call(this);
-			this.selected = !this._selected;
-		});
-		title.onRightPress.add(() => this.onRightPress.call(this));
+		title.margin = TITLE_MARGIN;
 
 		const inner = new Base(this);
 		inner.dock = Pos.Top;
 		inner.height = 100;
-		inner.margin = [INDENT, 1, 0, 0];
+		inner.margin = INNER_MARGIN;
 		inner.hide();
 		this._innerPanel = inner;
 	}
@@ -142,8 +197,8 @@ export class TreeNode extends Base {
 		this._selected = b;
 		if (this._title) this._title.toggleState = b;
 		if (fireEvents) {
-			this.onSelectChange.call(this);
-			(b ? this.onSelect : this.onUnselect).call(this);
+			this._onSelectChange?.call(this);
+			(b ? this._onSelect : this._onUnselect)?.call(this);
 		}
 		this.redraw();
 	}
@@ -170,7 +225,7 @@ export class TreeControl extends TreeNode {
 		scroll.dock = Pos.Fill;
 		scroll.setScroll(false, true);
 		scroll.autoHideBars = true;
-		scroll.margin = [1, 1, 1, 1];
+		scroll.margin = SCROLL_MARGIN;
 		this._innerPanel = scroll;
 	}
 
@@ -181,16 +236,20 @@ export class TreeControl extends TreeNode {
 	postLayout(_skin) {}
 
 	onChildBoundsChanged(_child) {
-		this._scroll?.updateScrollBars();
+		if (this._scroll) {
+			this._scroll._stale = true;
+			this._scroll.invalidate();
+		}
 		this.invalidate();
 	}
 
 	clear() { this._scroll.clear(); }
 
-	/** @protected */
-	onNodeAdded(node) {
-		node.onNamePress.add(() => {
-			if (!this.allowMultiSelect || !Input.isKeyDown(Key.Control)) this.deselectAll();
-		});
+	/** @internal */
+	_beforeNodePress(_node) {
+		if (!this.allowMultiSelect || !Input.isKeyDown(Key.Control)) this.deselectAll();
 	}
+
+	/** @protected */
+	onNodeAdded(_node) {}
 }

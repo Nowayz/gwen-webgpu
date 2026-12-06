@@ -45,7 +45,11 @@ class TreeGridBody extends TreeView {
 	createRow() { return new TreeGridRow(this); }
 	render(_skin) {}
 	_contentWidthFor(_skin, _font) { return this._grid._contentWidth; }
-	_children(node) { return this._grid._sortedChildren(node, super._children(node)); }
+	_children(node) {
+		const list = super._children(node);
+		const grid = this._grid;
+		return grid._sortColumn && grid._sortDir && list.length > 1 ? grid._sortedChildren(node, list) : list;
+	}
 }
 
 /**

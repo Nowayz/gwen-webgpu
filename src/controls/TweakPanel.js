@@ -156,7 +156,10 @@ export class Controller {
 
 	/** Polls the property every frame and shows changes made elsewhere. */
 	listen(b = true) {
+		b = !!b;
+		if (this._listen === b) return this;
 		this._listen = b;
+		this.folder._root?._setListening?.(this, b);
 		return this;
 	}
 
@@ -232,6 +235,7 @@ export class Controller {
 	load(v) { return this.setValue(v); }
 
 	destroy() {
+		this.listen(false);
 		this.folder._controllers.splice(this.folder._controllers.indexOf(this), 1);
 		this.row.dispose();
 		this.folder._resize();
@@ -272,6 +276,7 @@ class NumberController extends Controller {
 		box.clampInput = this._clampInput;
 		box.step = this._step;
 		box.precision = decimals(this._step);
+		this._shown = NaN;
 		this.updateDisplay();
 	}
 	_fromEditor(v, typed = false) {
@@ -294,6 +299,7 @@ class NumberController extends Controller {
 	}
 	updateDisplay() {
 		const v = this.getValue();
+		if (v === this._shown && !this._box.hasFocus) return this;
 		this._box.setValue(v, false, !this._clampInput);
 		// A listening controller is asked every frame: only a new value is worth a repaint.
 		if (this._slider && v !== this._shown) this._slider.redraw();
@@ -584,7 +590,7 @@ class PlotController extends Controller {
 		plot.unit = unit;
 		plot.addSeries(label);
 		this._series = label;
-		this._listen = true;
+		this.listen(true);
 	}
 	updateDisplay() {
 		const v = Number(this._getter());
@@ -841,13 +847,26 @@ export class TweakPanel extends Base {
 		// Placed by hand: a docked child would stop the scroll control from scrolling.
 		this.root.dock = Pos.None;
 
-		// Listening controllers and plots poll their values every frame.
-		this._poll = Anim.add(this, new AnimCallback(() => {
-			if (this.disposed) return false;
-			if (!this.visible) return true;
-			for (const c of this.root.controllersRecursive()) if (c._listen) c.updateDisplay();
-			return true;
-		}));
+		/** @type {Set<Controller>} */
+		this._listening = new Set();
+		this._poll = null;
+	}
+
+	/** @internal Registers/unregisters a listening controller and starts polling lazily. */
+	_setListening(controller, active) {
+		if (active) {
+			this._listening.add(controller);
+			if (!this._poll) {
+				this._poll = Anim.add(this, new AnimCallback(() => {
+					if (this.disposed || !this._listening.size) { this._poll = null; return false; }
+					if (!this.visible) return true;
+					for (const c of this._listening) c.updateDisplay();
+					return true;
+				}));
+			}
+		} else {
+			this._listening.delete(controller);
+		}
 	}
 
 	get title() { return this.root.title; }

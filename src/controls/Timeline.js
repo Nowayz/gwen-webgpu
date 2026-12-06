@@ -8,17 +8,23 @@ import { ScrollControl } from './ScrollControl.js';
 import { fitText } from './Text.js';
 
 const LANE = 18, RULER = 22, TRACK_GAP = 6, MIN_LABEL = 28;
+const DARK_TEXT = Object.freeze(new Color(20, 22, 26));
+const HOVER_WASH = Object.freeze(new Color(255, 255, 255, 60));
 
 /** One row of spans of a track that do not nest in each other, ordered by start. */
 class Level {
-	constructor(index, start, end) {
+	constructor(index, start, end, noOverlap = false) {
 		/** The spans of the level, as positions in the track's arrays, by rising start. */
 		this.index = index;
 		const n = index.length;
 		// Where spans overlap (they should not, in a call stack, but data is data), the latest end
 		// of all spans up to each one, so that "the first span still showing at t" is a bisection.
 		let overlap = false;
-		for (let i = 1; i < n && !overlap; i++) overlap = end[index[i - 1]] > end[index[i]];
+		if (!noOverlap) {
+			for (let i = 1; i < n; i++) {
+				if (end[index[i - 1]] > end[index[i]]) { overlap = true; break; }
+			}
+		}
 		this.reach = null;
 		if (overlap) {
 			const reach = (this.reach = new Float64Array(n));
@@ -40,10 +46,22 @@ class Level {
 		return lo;
 	}
 
-	/** The first position at or after `from` whose span starts at or after `t`. */
+	/**
+	 * The first position at or after `from` whose span starts at or after `t`.
+	 * Uses exponential (galloping) search from `from` so sequential pixel-column
+	 * jumps stay warm in CPU cache instead of bisecting across the whole array.
+	 */
 	firstStartingAt(t, from) {
-		const { index, start } = this;
-		let lo = from, hi = index.length;
+		const { index, start } = this, n = index.length;
+		if (from >= n || start[index[from]] >= t) return from;
+		let step = 1, hi = from + 1;
+		while (hi < n && start[index[hi]] < t) {
+			from = hi;
+			step <<= 1;
+			hi = from + step;
+		}
+		if (hi > n) hi = n;
+		let lo = from + 1;
 		while (lo < hi) {
 			const mid = (lo + hi) >> 1;
 			if (start[index[mid]] >= t) hi = mid; else lo = mid + 1;
@@ -80,29 +98,80 @@ class Track {
 		this.title = title;
 		this.data = data;
 		const { start, end, depth } = data, n = (this.count = data.count ?? start.length);
-		// Spans by depth: counted, then dealt out, which keeps their order.
+		// Spans by depth: find deepest & count in a single pass, then deal out while checking sort & overlap.
 		let deepest = 0;
-		if (depth) for (let i = 0; i < n; i++) if (depth[i] > deepest) deepest = depth[i];
-		const counts = new Uint32Array(deepest + 1);
-		if (depth) for (let i = 0; i < n; i++) counts[depth[i]]++; else counts[0] = n;
-		const lists = Array.from(counts, c => new Uint32Array(c)), fill = new Uint32Array(deepest + 1), sorted = new Uint8Array(deepest + 1).fill(1);
+		let counts = new Uint32Array(64);
+		if (depth) {
+			for (let i = 0; i < n; i++) {
+				const d = depth[i];
+				if (d > deepest) {
+					deepest = d;
+					if (d >= counts.length) {
+						let cap = counts.length * 2;
+						while (cap <= d) cap *= 2;
+						const next = new Uint32Array(cap);
+						next.set(counts);
+						counts = next;
+					}
+				}
+				counts[d]++;
+			}
+		} else {
+			counts[0] = n;
+		}
+		const numLevels = deepest + 1;
+		const lists = new Array(numLevels);
+		for (let d = 0; d < numLevels; d++) lists[d] = new Uint32Array(counts[d]);
+		const fill = new Uint32Array(numLevels);
+		const sorted = new Uint8Array(numLevels).fill(1);
+		const noOverlap = new Uint8Array(numLevels).fill(1);
+		const prevStart = new Float64Array(numLevels).fill(-Infinity);
+		const prevEnd = new Float64Array(numLevels).fill(-Infinity);
 		let min = Infinity, max = -Infinity;
-		for (let i = 0; i < n; i++) {
-			const d = depth ? depth[i] : 0, list = lists[d], at = fill[d]++;
-			if (at && start[list[at - 1]] > start[i]) sorted[d] = 0;
-			list[at] = i;
-			if (start[i] < min) min = start[i];
-			if (end[i] > max) max = end[i];
+		if (depth) {
+			for (let i = 0; i < n; i++) {
+				const d = depth[i], s = start[i], e = end[i];
+				const at = fill[d]++;
+				lists[d][at] = i;
+				if (s < prevStart[d]) sorted[d] = 0;
+				prevStart[d] = s;
+				if (e < prevEnd[d]) noOverlap[d] = 0;
+				prevEnd[d] = e;
+				if (s < min) min = s;
+				if (e > max) max = e;
+			}
+		} else {
+			const list0 = lists[0];
+			let ps = -Infinity, pe = -Infinity, sOk = 1, oOk = 1;
+			for (let i = 0; i < n; i++) {
+				const s = start[i], e = end[i];
+				list0[i] = i;
+				if (s < ps) sOk = 0;
+				ps = s;
+				if (e < pe) oOk = 0;
+				pe = e;
+				if (s < min) min = s;
+				if (e > max) max = e;
+			}
+			sorted[0] = sOk;
+			noOverlap[0] = oOk;
 		}
 		// Trace data comes in order; anything else is put in order, in linear time.
-		for (let d = 0; d <= deepest; d++) {
-			if (sorted[d]) continue;
-			const list = lists[d], keys = Float64Array.from(list, k => start[k]), perm = new Uint32Array(list.length);
-			for (let i = 0; i < perm.length; i++) perm[i] = i;
-			radixSortNumbers(perm, keys, false);
-			lists[d] = perm.map(p => list[p]);
+		const levels = new Array(numLevels);
+		for (let d = 0; d < numLevels; d++) {
+			let list = lists[d];
+			if (!sorted[d]) {
+				const m = list.length, keys = new Float64Array(m), perm = new Uint32Array(m);
+				for (let i = 0; i < m; i++) keys[i] = start[list[i]];
+				radixSortNumbers(perm, keys, false, true);
+				const ordered = new Uint32Array(m);
+				for (let i = 0; i < m; i++) ordered[i] = list[perm[i]];
+				list = ordered;
+				noOverlap[d] = 0;
+			}
+			levels[d] = new Level(list, start, end, noOverlap[d] === 1);
 		}
-		this.levels = lists.map(list => new Level(list, start, end));
+		this.levels = levels;
 		this.min = n ? min : 0;
 		this.max = n ? max : 0;
 		this.top = 0;
@@ -475,7 +544,9 @@ export class Timeline extends Base {
 		const t0 = this._t0, t1 = this._t1, perPixel = (t1 - t0) / width, scale = 1 / perPixel;
 		const clipTop = r.clipY - r.offsetY, clipBottom = clipTop + r.clipH;
 		const lineHeight = r.measureText(font, 'Mg').y, textY = Math.round((LANE - 1 - lineHeight) / 2);
-		const dark = new Color(20, 22, 26), grid = colors.border.withAlpha(40), dense = colors.textDim.withAlpha(150);
+		if (this._gridSrc !== colors.border) { this._gridSrc = colors.border; this._gridCol = colors.border.withAlpha(40); }
+		if (this._denseSrc !== colors.textDim) { this._denseSrc = colors.textDim; this._denseCol = colors.textDim.withAlpha(150); }
+		const grid = this._gridCol, dense = this._denseCol;
 		const selected = this._selected, hovered = this._hovered;
 		let cut = 0;
 		// Lines down from the ruler's labels.
@@ -495,7 +566,7 @@ export class Timeline extends Base {
 				const y = track.top + d * LANE;
 				if (y + LANE < clipTop || y > clipBottom) continue;
 				const level = track.levels[d], index = level.index, n = index.length;
-				let i = level.firstEndingAfter(t0);
+				let i = level.firstEndingAfter(t0), inDense = false;
 				// Guards the loop against data that defeats the jumps (ends before starts).
 				for (let guard = width * 4 + 64; i < n && guard > 0; guard--) {
 					const k = index[i], s = start[k];
@@ -505,23 +576,24 @@ export class Timeline extends Base {
 					if (x1 - x0 < 1) {
 						// Narrower than a pixel: one mark for this pixel column, and on to the first span that starts beyond it.
 						const px = Math.max(0, Math.floor(x0));
-						r.setDrawColor(dense);
+						if (!inDense) { r.setDrawColor(dense); inDense = true; }
 						r.drawFilledRect(g + px, y, 1, LANE - 1);
 						i = level.firstStartingAt(t0 + (px + 1) * perPixel, i + 1);
 						continue;
 					}
+					inDense = false;
 					const left = Math.max(-1, Math.round(x0)), right = Math.min(width + 1, Math.round(x1)), w = Math.max(1, right - left - (right - left > 2 ? 1 : 0));
 					const isSelected = selected && selected.track === ti && selected.index === k, isHovered = hovered && hovered.track === ti && hovered.index === k;
 					const color = track.colorOf(k);
 					r.setDrawColor(color);
 					r.drawFilledRect(g + left, y, w, LANE - 1);
-					if (isHovered && !isSelected) { r.setDrawColor(new Color(255, 255, 255, 60)); r.drawFilledRect(g + left, y, w, LANE - 1); }
+					if (isHovered && !isSelected) { r.setDrawColor(HOVER_WASH); r.drawFilledRect(g + left, y, w, LANE - 1); }
 					if (isSelected) { r.setDrawColor(colors.accent); r.drawLinedRect(g + left, y, w, LANE - 1); r.drawLinedRect(g + left + 1, y + 1, Math.max(0, w - 2), LANE - 3); }
 					if (w >= MIN_LABEL && data.name) {
 						// The name where the span shows, not where it starts off screen.
 						const from = Math.max(left, 0), room = Math.min(right, width) - from - 8;
 						const label = room > 12 ? fitText(r, font, String(data.name(k) ?? ''), room)[0] : '';
-						if (label) { r.setDrawColor(dark); r.renderText(font, g + from + 4, y + textY, label); }
+						if (label) { r.setDrawColor(DARK_TEXT); r.renderText(font, g + from + 4, y + textY, label); }
 					}
 					i++;
 				}

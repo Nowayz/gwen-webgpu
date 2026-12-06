@@ -45,6 +45,9 @@ export declare class ScrollControl extends Base {
     _rangeY: number;
     _extentW: number;
     _extentH: number;
+    _extentValid: boolean;
+    _cachedExtentW: number;
+    _cachedExtentH: number;
     _vbar: VerticalScrollBar;
     _hbar: HorizontalScrollBar;
     _innerPanel: Base;

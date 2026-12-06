@@ -120,6 +120,15 @@ export class FlatSkin extends Skin {
 		Object.assign(k.console, { info: P.text, warn: P.warning, error: P.danger, debug: P.textDim });
 		/** Suggested canvas background. */
 		this.background = P.background;
+
+		// Precomputed derived colours used in hot draw paths (zero per-frame Color allocations).
+		this._accentDown = P.accent.lerp(Colors.Black, 0.15);
+		this._focusRing = this.#soft(P.accent, 0.3);
+		this._kbdHighlight = this.#soft(P.accent, 0.8);
+		this._menuHover = this.#soft(P.accent, 0.16);
+		this._rowSelDim = this.#soft(P.accent, 0.55);
+		this._rowHover = this.#soft(P.accent, 0.12);
+		this._rowAlt = this.#soft(P.text, 0.025);
 	}
 
 	get #radius() { return this.metrics.radius ?? 4; }
@@ -344,7 +353,7 @@ export class FlatSkin extends Skin {
 		const dim = c.disabled ? 0.5 : 1;
 		r.pushOpacity(dim);
 		if (selected) {
-			r.drawCircle(cx, cy, rad, depressed ? P.accent.lerp(Colors.Black, 0.15) : P.accent);
+			r.drawCircle(cx, cy, rad, depressed ? this._accentDown : P.accent);
 			r.drawCircle(cx, cy, rad * 0.4, P.accentText);
 		} else {
 			r.drawCircle(cx, cy, rad, depressed ? P.surfaceDown : P.input, c.isHovered ? P.accent : P.borderStrong, 1);
@@ -357,7 +366,7 @@ export class FlatSkin extends Skin {
 		const x = (c.width - s) / 2, y = (c.height - s) / 2;
 		r.pushOpacity(c.disabled ? 0.5 : 1);
 		if (selected) {
-			r.drawRoundedRect(x, y, s, s, 3, depressed ? P.accent.lerp(Colors.Black, 0.15) : P.accent);
+			r.drawRoundedRect(x, y, s, s, 3, depressed ? this._accentDown : P.accent);
 			this.drawCheckMark(x, y, s, P.accentText, Math.max(1.5, s * 0.13));
 		} else {
 			r.drawRoundedRect(x, y, s, s, 3, depressed ? P.surfaceDown : P.input, c.isHovered ? P.accent : P.borderStrong, 1);
@@ -371,12 +380,12 @@ export class FlatSkin extends Skin {
 		const P = this.palette, r = this.renderer;
 		if (c.disabled) return this.#body(c, P.panelAlt, P.border);
 		this.#body(c, P.input, c.hasFocus ? P.accent : c.isHovered ? P.borderStrong : P.border);
-		if (c.hasFocus) r.drawRoundedRect(-1, -1, c.width + 2, c.height + 2, this.#radius + 1, null, this.#soft(P.accent, 0.3), 2);
+		if (c.hasFocus) r.drawRoundedRect(-1, -1, c.width + 2, c.height + 2, this.#radius + 1, null, this._focusRing, 2);
 	}
 
 	drawKeyboardHighlight(_c, x, y, w, h, offset) {
 		const o = offset - 1;
-		this.renderer.drawRoundedRect(x + o, y + o, w - o * 2, h - o * 2, this.#radius, null, this.#soft(this.palette.accent, 0.8), 1.5);
+		this.renderer.drawRoundedRect(x + o, y + o, w - o * 2, h - o * 2, this.#radius, null, this._kbdHighlight, 1.5);
 	}
 
 	drawHighlight(control) {
@@ -419,7 +428,7 @@ export class FlatSkin extends Skin {
 	drawMenuItem(c, submenuOpen, checked) {
 		const r = this.renderer, P = this.palette;
 		const highlighted = submenuOpen || (c.isHighlighted ?? c.isHovered);
-		if (highlighted && !c.disabled) r.drawRoundedRect(2, 1, c.width - 4, c.height - 2, 3, c.onStrip ? P.surfaceHover : this.#soft(P.accent, 0.16));
+		if (highlighted && !c.disabled) r.drawRoundedRect(2, 1, c.width - 4, c.height - 2, 3, c.onStrip ? P.surfaceHover : this._menuHover);
 		if (checked) this.drawCheckMark(6, c.height / 2 - 6, 12, P.accent, 1.75);
 	}
 
@@ -514,13 +523,13 @@ export class FlatSkin extends Skin {
 	drawListBoxLine(c, selected, even) {
 		const r = this.renderer, P = this.palette;
 		if (selected) {
-			r.setDrawColor(c.parentHasFocus === false ? this.#soft(P.accent, 0.55) : P.accent);
+			r.setDrawColor(c.parentHasFocus === false ? this._rowSelDim : P.accent);
 			r.drawFilledRect(0, 0, c.width, c.height);
 		} else if (c.isHovered) {
-			r.setDrawColor(this.#soft(P.accent, 0.12));
+			r.setDrawColor(this._rowHover);
 			r.drawFilledRect(0, 0, c.width, c.height);
 		} else if (!even) {
-			r.setDrawColor(this.#soft(P.text, 0.025));
+			r.setDrawColor(this._rowAlt);
 			r.drawFilledRect(0, 0, c.width, c.height);
 		}
 	}

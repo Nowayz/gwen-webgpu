@@ -2,21 +2,6 @@ import { Color } from '../core/types.js';
 import { Event } from '../core/Event.js';
 import { Base } from './Base.js';
 import { ScrollControl } from './ScrollControl.js';
-/** One row of spans of a track that do not nest in each other, ordered by start. */
-declare class Level {
-    /** The spans of the level, as positions in the track's arrays, by rising start. */
-    index: any;
-    reach: Float64Array<any>;
-    start: any;
-    end: any;
-    constructor(index: any, start: any, end: any);
-    /** The first position whose span (or one before it) ends after `t`. */
-    firstEndingAfter(t: any): number;
-    /** The first position at or after `from` whose span starts at or after `t`. */
-    firstStartingAt(t: any, from: any): any;
-    /** The span that covers `t`, as a position in the track's arrays, or -1. */
-    at(t: any): any;
-}
 export type TrackData = {
     /**
      * when each span starts
@@ -56,7 +41,7 @@ declare class Track {
     title: string;
     data: TrackData;
     count: number;
-    levels: Level[];
+    levels: any[];
     min: number;
     max: number;
     top: number;
@@ -137,6 +122,10 @@ export declare class Timeline extends Base {
     _ruler: Ruler;
     _scroll: ScrollControl;
     _lanes: Lanes;
+    _gridSrc: any;
+    _gridCol: any;
+    _denseSrc: any;
+    _denseCol: any;
     constructor(parent: any, name: any);
     /** Adds a track of spans (see TrackData) and returns its number. The arrays are used as they are, not copied. */
     addTrack(title: any, data: any): number;

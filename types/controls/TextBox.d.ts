@@ -84,6 +84,7 @@ export declare class TextBox extends Label {
     onMouseDoubleClickLeft(x: any, y: any): void;
     onMouseMoved(x: any, y: any): void;
     onCaptureLost(): void;
+    onKeyboardFocus(): void;
     updateCaretBlink(): void;
     /** Brings the text control up to date so that caret geometry reflects the current string. */
     _syncText(): void;

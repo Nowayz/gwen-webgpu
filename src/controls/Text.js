@@ -2,6 +2,7 @@ import { Point, Rect, clamp } from '../core/types.js';
 import { Base } from './Base.js';
 
 const ELLIPSIS = '…';
+const NO_LINES = Object.freeze([]);
 
 /**
  * `text`, shortened with an ellipsis to fit `width` logical pixels in `font`.
@@ -42,7 +43,7 @@ export class Text extends Base {
 		this._wrap = false;
 		this._textChanged = false;
 		/** @type {Text[]} */
-		this._lines = [];
+		this._lines = /** @type {any} */ (NO_LINES);
 		this._metrics = null;
 		this.mouseInputEnabled = false;
 	}
@@ -106,8 +107,7 @@ export class Text extends Base {
 	get #room() {
 		const p = this._parent, pad = this._padding;
 		if (!p) return Infinity;
-		const b = p.innerBounds;
-		return b.x + b.w - Math.max(this._x, b.x) - pad.left - pad.right;
+		return p._ix + p._iw - Math.max(this._x, p._ix) - pad.left - pad.right;
 	}
 
 	/** True while an ellipsis stands in for the end of the text. */
@@ -191,12 +191,14 @@ export class Text extends Base {
 	}
 
 	#clearLines() {
+		if (!this._lines.length) return;
 		for (const line of this._lines) line.dispose();
-		this._lines = [];
+		this._lines = /** @type {any} */ (NO_LINES);
 	}
 
 	#refreshSizeWrap() {
 		this.#clearLines();
+		this._lines = [];
 		const text = this._string, n = text.length;
 		const { offsets, lineHeight } = this.#measure();
 		const parent = this._parent;

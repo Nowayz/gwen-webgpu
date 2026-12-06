@@ -171,6 +171,8 @@ export declare class TweakPanel extends Base {
     onFinishChange: Event;
     _scroll: ScrollControl;
     root: TweakFolder;
+    /** @type {Set<Controller>} */
+    _listening: Set<Controller>;
     _poll: any;
     /**
      * @param {Base} parent
@@ -183,6 +185,8 @@ export declare class TweakPanel extends Base {
         maxHeight?: number;
         clampInput?: boolean;
     });
+    /** @internal Registers/unregisters a listening controller and starts polling lazily. */
+    _setListening(controller: any, active: any): void;
     get title(): any;
     /** See TweakFolder.add(). */
     add(object: any, property: any, a: any, b: any, c: any): any;

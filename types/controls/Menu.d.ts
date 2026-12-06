@@ -21,11 +21,25 @@ export declare class MenuItem extends Button {
     onStrip: boolean;
     /** Show a check mark that toggles on every press. */
     checkable: boolean;
-    onMenuItemSelected: Event;
-    onChecked: Event;
-    onUnChecked: Event;
-    onCheckChange: Event;
+    _onMenuItemSelected: Event;
+    _onChecked: Event;
+    _onUnChecked: Event;
+    _onCheckChange: Event;
     constructor(parent: any, name: any);
+    /** @returns {Event} */
+    get onMenuItemSelected(): Event;
+    set onMenuItemSelected(e: Event);
+    /** @returns {Event} */
+    get onChecked(): Event;
+    set onChecked(e: Event);
+    /** @returns {Event} */
+    get onUnChecked(): Event;
+    set onUnChecked(e: Event);
+    /** @returns {Event} */
+    get onCheckChange(): Event;
+    set onCheckChange(e: Event);
+    onMouseEnter(): void;
+    onMouseLeave(): void;
     /** True while the keyboard is on this item. */
     get isHighlighted(): boolean;
     render(skin: any): void;

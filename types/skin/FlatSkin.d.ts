@@ -144,6 +144,13 @@ export declare class FlatSkin extends Skin {
     #private;
     /** Suggested canvas background. */
     background: any;
+    _accentDown: any;
+    _focusRing: any;
+    _kbdHighlight: any;
+    _menuHover: any;
+    _rowSelDim: any;
+    _rowHover: any;
+    _rowAlt: any;
     /**
      * @param {import('../render/Renderer.js').Renderer} renderer
      * @param {object|string} [theme] a theme object, or the name of a built-in one

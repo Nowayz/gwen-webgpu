@@ -59,7 +59,10 @@ export declare class Console extends Base {
     _view: any[];
     _seq: number;
     _levels: Set<string>;
+    _levelMask: number;
     _filterText: string;
+    _filterLower: string;
+    _filterRegex: RegExp;
     _selection: Set<any>;
     _cursor: number;
     _anchor: number;
@@ -69,7 +72,12 @@ export declare class Console extends Base {
         info: number;
         debug: number;
     };
-    _countsShown: string;
+    _shownCounts: {
+        error: number;
+        warn: number;
+        info: number;
+        debug: number;
+    };
     onEntryActivated: Event;
     onEntryAdded: Event;
     _toolbar: LayoutFlow;
