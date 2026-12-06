@@ -217,8 +217,7 @@ the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
   Strings are shaped once in em units (shared across all sizes, UI scales, and DPRs) with
   flat ASCII advance/kerning tables, and unclipped Y-down glyph miter dilation normals and
   triangulations are precomputed once per glyph. All GWEN text renders with OpenSlug
-  adaptive 4×4 supersampling (`ShaderFlags.Super`), and titles/headings enable optical
-  weight boost (`ShaderFlags.Weight`).
+  adaptive 4×4 supersampling (`ShaderFlags.Super`).
 - **Cached vector shape atlas and direct-stroke ribbons** (`src/render/SlugShapes.js`).
   Normalized rounded rectangles, hollow rounded-rect borders, circles/rings, capsules,
   analytical quadratic-Bézier circular arcs, and short UI polylines compile once into a shared
@@ -231,7 +230,7 @@ the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
   interleaved OpenSlug vertex/index stream, shifting both in place on scroll or window drag.
 
 Measured with `tools/bench/browser.py` on Windows Edge D3D12 WebGPU (Ubuntu default font,
-`ShaderFlags.Super` always on for text, `ShaderFlags.Weight` on headings):
+`ShaderFlags.Super` always on for text):
 
 | Measurement | OpenSlug WebGPU | Notes |
 | --- | ---: | --- |

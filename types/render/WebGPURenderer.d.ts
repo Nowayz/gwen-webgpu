@@ -21,9 +21,7 @@ export declare class WebGPURenderer extends Renderer {
     colorSpace: "auto" | "linear" | "srgb";
     /**
      * OpenSlug optical weight boost (`ShaderFlags.Weight`, `coverage = sqrt(coverage)`).
-     * `'auto'` enables it on linear-light targets and whenever a font/heading sets
-     * `opticalWeight: true`; set `true` to force it on all text or `false` to restrict
-     * it to explicit `font.opticalWeight` headings.
+     * `'auto'` enables it on linear-light targets; set `true` or `false` to override.
      * @type {boolean|'auto'}
      */
     slugWeight: boolean | 'auto';

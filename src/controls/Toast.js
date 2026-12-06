@@ -41,8 +41,7 @@ export class Toast extends Base {
 			const t = (this._title = new Label(this));
 			t.dock = Pos.Top;
 			t.text = title;
-			t.opticalWeight = true;
-			t.setFont(this.skin.defaultFont.facename, this.skin.defaultFont.size, true, true);
+			t.setFont(this.skin.defaultFont.facename, this.skin.defaultFont.size, true);
 			t.fitHeight = true;
 			t.margin = [0, 0, 0, 3];
 		}

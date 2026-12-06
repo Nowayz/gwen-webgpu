@@ -142,10 +142,8 @@ OpenSlug batches.
   line of 20,000 characters costs what shows of it. Complex scripts (combining
   marks, RTL BiDi, Arabic joining) use OpenSlug's `layoutText` pipeline. All
   GWEN text always renders with OpenSlug adaptive 4×4 supersampling
-  (`ShaderFlags.Super`), and titles/headings (column headers, collapsible
-  category headings, panel/window/group/folder/calendar titles) enable OpenSlug
-  optical weight boost (`ShaderFlags.Weight`, also controllable per label or
-  font via `opticalWeight`, or globally via `renderer.slugWeight`).
+  (`ShaderFlags.Super`), and `renderer.slugWeight` (`'auto' | boolean`)
+  controls OpenSlug's optional optical weight boost (`ShaderFlags.Weight`).
 - **Opacity.** `control.opacity`, `fadeIn()` and `fadeOut()` apply to whole subtrees.
 - **Sprites** of textured skins are sampled half a texel inside their slice,
   so fractional scales never bleed in neighbouring sprites.

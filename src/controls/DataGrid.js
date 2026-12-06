@@ -218,7 +218,6 @@ export class ColumnHeader extends Label {
 		this._grabX = 0;
 		this._grabW = 0;
 		this.text = column.title;
-		this.opticalWeight = true;
 		this.set({ textPadding: [CELL_PADDING + 2, 0, CELL_PADDING + 14, 0] });
 		this.alignment = (column.align === 'right' ? Pos.Right : column.align === 'center' ? Pos.CenterH : Pos.Left) | Pos.CenterV;
 	}

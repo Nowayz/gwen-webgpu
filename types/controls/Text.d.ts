@@ -1,4 +1,4 @@
-import { Font, Rect } from '../core/types.js';
+import { Rect } from '../core/types.js';
 import { Base } from './Base.js';
 /**
  * `text`, shortened with an ellipsis to fit `width` logical pixels in `font`.
@@ -16,8 +16,6 @@ export declare function fitText(r: import('../render/Renderer.js').Renderer, fon
 export declare class Text extends Base {
     #private;
     _font: any;
-    _opticalWeight: boolean;
-    _weightedFont: Font;
     _string: string;
     /** null follows the skin's label colour (and therefore theme changes). */
     _color: any;
@@ -35,9 +33,6 @@ export declare class Text extends Base {
     constructor(parent: any, name: any);
     get font(): any;
     set font(font: any);
-    /** Enables OpenSlug optical weight boost (`ShaderFlags.Weight`) when rendering this text. */
-    get opticalWeight(): boolean;
-    set opticalWeight(b: boolean);
     get text(): string;
     set text(str: string);
     get length(): number;

@@ -381,9 +381,7 @@ export class WebGPURenderer extends Renderer {
 		this.colorSpace = colorSpace ?? 'auto';
 		/**
 		 * OpenSlug optical weight boost (`ShaderFlags.Weight`, `coverage = sqrt(coverage)`).
-		 * `'auto'` enables it on linear-light targets and whenever a font/heading sets
-		 * `opticalWeight: true`; set `true` to force it on all text or `false` to restrict
-		 * it to explicit `font.opticalWeight` headings.
+		 * `'auto'` enables it on linear-light targets; set `true` or `false` to override.
 		 * @type {boolean|'auto'}
 		 */
 		this.slugWeight = slugWeight;
@@ -1735,8 +1733,7 @@ export class WebGPURenderer extends Renderer {
 	#textShaderFlags(baseFlags, font, face) {
 		// GWEN text always uses OpenSlug adaptive supersampling (ShaderFlags.Super).
 		let flags = baseFlags | ShaderFlags.Super;
-		const wantWeight = !!font.opticalWeight
-			|| this.slugWeight === true
+		const wantWeight = this.slugWeight === true
 			|| (this.slugWeight === 'auto' && this.#useLinear(this.output?.format ?? this.format))
 			|| (font.bold && (face.font.metrics.weightClass ?? 400) < 600);
 		if (wantWeight) flags |= ShaderFlags.Weight;

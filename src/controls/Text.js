@@ -1,4 +1,4 @@
-import { Font, Point, Rect, clamp } from '../core/types.js';
+import { Point, Rect, clamp } from '../core/types.js';
 import { Base } from './Base.js';
 
 const ELLIPSIS = '…';
@@ -30,8 +30,6 @@ export class Text extends Base {
 	constructor(parent, name) {
 		super(parent, name);
 		this._font = null;
-		this._opticalWeight = false;
-		this._weightedFont = null;
 		this._string = '';
 		/** null follows the skin's label colour (and therefore theme changes). */
 		this._color = null;
@@ -53,20 +51,8 @@ export class Text extends Base {
 	set font(font) {
 		if (this._font === font) return;
 		this._font = font;
-		this._weightedFont = null;
 		this.#changed();
 		for (const line of this._lines) line.font = font;
-	}
-
-	/** Enables OpenSlug optical weight boost (`ShaderFlags.Weight`) when rendering this text. */
-	get opticalWeight() { return this._opticalWeight; }
-	set opticalWeight(b) {
-		b = !!b;
-		if (this._opticalWeight === b) return;
-		this._opticalWeight = b;
-		this._weightedFont = null;
-		for (const line of this._lines) line.opticalWeight = b;
-		this.redraw();
 	}
 
 	get text() { return this._string; }
@@ -184,14 +170,7 @@ export class Text extends Base {
 			if (this._fitted?.key !== key) this._fitted = { key, text: fitText(r, this._font, text, room)[0] };
 			text = this._fitted.text;
 		}
-		let font = this._font;
-		if (this._opticalWeight && !font.opticalWeight) {
-			if (!this._weightedFont || this._weightedFont.facename !== font.facename || this._weightedFont.size !== font.size || this._weightedFont.bold !== font.bold) {
-				this._weightedFont = new Font(font.facename, font.size, font.bold, true);
-			}
-			font = this._weightedFont;
-		}
-		r.renderText(font, this._padding.left, this._padding.top, text);
+		r.renderText(this._font, this._padding.left, this._padding.top, text);
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -228,7 +207,6 @@ export class Text extends Base {
 		const push = (from, to) => {
 			const line = new Text(this);
 			line._font = this._font;
-			line._opticalWeight = this._opticalWeight;
 			line._color = this._color;
 			line._colorOverride = this._colorOverride;
 			line._dimmed = this._dimmed;

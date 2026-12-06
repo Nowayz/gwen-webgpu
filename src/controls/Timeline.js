@@ -448,7 +448,7 @@ export class Timeline extends Base {
 
 	/** @internal */
 	_renderRuler(skin, ruler) {
-		const r = skin.renderer, font = skin.headingFont, colors = skin.colors, h = ruler.height, g = this.gutter;
+		const r = skin.renderer, font = skin.defaultFont, colors = skin.colors, h = ruler.height, g = this.gutter;
 		skin.drawColumnHeader(ruler, false, false, 0);
 		if (!this._tracks.length) return;
 		const step = this.#tick(90), first = Math.ceil(this._t0 / step) * step, decimals = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
@@ -470,7 +470,7 @@ export class Timeline extends Base {
 
 	/** @internal Draws the tracks: the rows in the clip rectangle, the spans in the time in view. */
 	_renderLanes(skin, lanes) {
-		const r = skin.renderer, font = skin.defaultFont, headFont = skin.headingFont, colors = skin.colors, g = this.gutter, width = lanes.width - g;
+		const r = skin.renderer, font = skin.defaultFont, colors = skin.colors, g = this.gutter, width = lanes.width - g;
 		if (width <= 0) return;
 		const t0 = this._t0, t1 = this._t1, perPixel = (t1 - t0) / width, scale = 1 / perPixel;
 		const clipTop = r.clipY - r.offsetY, clipBottom = clipTop + r.clipH;
@@ -487,7 +487,7 @@ export class Timeline extends Base {
 			if (track.top + track.height < clipTop) { cut |= 2; continue; }
 			if (track.top > clipBottom) { cut |= 8; break; }
 			r.setDrawColor(colors.label.default);
-			r.renderText(headFont, 6, track.top + textY, fitText(r, headFont, track.title, g - 10)[0]);
+			r.renderText(font, 6, track.top + textY, fitText(r, font, track.title, g - 10)[0]);
 			r.pushClip();
 			r.clipTo(g, track.top, width, track.height);
 			const data = track.data, start = data.start, end = data.end;

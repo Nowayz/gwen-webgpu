@@ -35,7 +35,6 @@ class CategoryHeaderButton extends Button {
 		this.shouldDrawBackground = false;
 		this.isToggle = true;
 		this.alignment = Pos.Center;
-		this.opticalWeight = true;
 	}
 	updateColours() {
 		const c = this.skin.colors.category;

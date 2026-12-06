@@ -524,7 +524,7 @@ async def main():
             await ev("setSkin('dark'); app.select('Data Grid')"); await pg.wait_for_timeout(300)
             flat_stats = await ev("renderer.stats")
             check("FlatSkin Data Grid frame renders exclusively through OpenSlug", flat_stats["slugDrawCalls"] > 0 and flat_stats["slugDrawCalls"] == flat_stats["drawCalls"], str(flat_stats))
-            check("OpenSlug text enables Super sampling and optical Weight on headings", (flat_stats["slugShaderFlags"] & 0x03) == 0x03, str(flat_stats))
+            check("OpenSlug text enables Super sampling", (flat_stats["slugShaderFlags"] & 0x02) == 0x02 and (flat_stats["slugShaderFlags"] & 0x01) == 0, str(flat_stats))
             await ev("setSkin('textured'); app.select('Button')"); await pg.wait_for_timeout(200)
 
             # --- a second, independent top-level canvas

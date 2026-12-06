@@ -292,7 +292,6 @@ class PropertyTreeNode extends TreeNode {
 	constructor(parent, name) {
 		super(parent, name);
 		this._title.textColorOverride = this.skin.colors.properties.title;
-		this._title.opticalWeight = true;
 	}
 	render(skin) { skin.drawPropertyTreeNode(this, this._innerPanel.x, this._innerPanel.y); }
 }

@@ -2936,28 +2936,9 @@ test('OpenSlug bundled default .slug fonts load, resolve, shape, and precompute 
 	assert.notEqual(sans, serif, 'serif resolves to IBM Plex Serif');
 	assert.notEqual(sans, mono, 'monospace resolves to JetBrains Mono');
 
-	// Skin defaults use Ubuntu and expose an optical-weight heading font.
+	// Skin defaults use Ubuntu.
 	assert.equal(canvas.skin.defaultFont.facename, 'Ubuntu');
-	assert.equal(canvas.skin.headingFont.opticalWeight, true);
 	assert.equal(new G.FlatSkin(canvas.skin.renderer, 'dark').defaultFont.facename.startsWith('Ubuntu'), true);
-
-	// List/column headers, category headings, panel/window/group titles enable optical weight.
-	const grid = new G.DataGrid(canvas);
-	grid.columns = [{ title: 'Name', key: 'name' }];
-	const cat = new G.CollapsibleCategory(canvas);
-	const win = new G.WindowControl(canvas);
-	const grp = new G.GroupBox(canvas);
-	const bar = new G.TabTitleBar(canvas);
-	const cal = new G.Calendar(canvas);
-	const tp = new G.TweakPanel(canvas, { title: 'Scene' });
-	assert.equal(grid._header.children[0].opticalWeight, true, 'DataGrid ColumnHeader uses opticalWeight');
-	assert.equal(cat._header.opticalWeight, true, 'CollapsibleCategory header uses opticalWeight');
-	assert.equal(win._title.opticalWeight, true, 'WindowControl title uses opticalWeight');
-	assert.equal(grp.opticalWeight, true, 'GroupBox title uses opticalWeight');
-	assert.equal(bar.opticalWeight, true, 'TabTitleBar uses opticalWeight');
-	assert.equal(cal._title.opticalWeight, true, 'Calendar title uses opticalWeight');
-	assert.equal(tp.root._header._label.opticalWeight, true, 'TweakPanel title uses opticalWeight');
-	grid.dispose(); cat.dispose(); win.dispose(); grp.dispose(); bar.dispose(); cal.dispose(); tp.dispose();
 
 	// Scale-independent em-space measurement, kerning, and glyph precomputation.
 	const wAV = sans.shape('AV', [], false).advanceEm;

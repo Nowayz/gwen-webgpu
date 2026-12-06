@@ -19,7 +19,6 @@ export declare class Skin {
     /** The font family of monoFont. */
     monoFace: string;
     _monoFont: Font;
-    _headingFont: Font;
     colors: {
         window: {
             titleActive: Color;
@@ -143,10 +142,6 @@ export declare class Skin {
      * Set `monoFace` for another family.
      */
     get monoFont(): Font;
-    /**
-     * Heading/title variant of `defaultFont` with OpenSlug optical weight enabled (`ShaderFlags.Weight`).
-     */
-    get headingFont(): Font;
     setDefaultFont(facename: any, size?: number): void;
     /**
      * Applies a theme (see class comment). Partial themes are fine: only what is

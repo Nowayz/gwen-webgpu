@@ -1,4 +1,3 @@
-import { Font } from '../core/types.js';
 import { Event } from '../core/Event.js';
 import { Base } from './Base.js';
 import { Label } from './Label.js';
@@ -81,7 +80,6 @@ export declare class BufferView extends Base {
     _anchor: number;
     _metrics: {
         font: any;
-        headerFont: Font;
         scale: any;
         revision: any;
         digit: number;
