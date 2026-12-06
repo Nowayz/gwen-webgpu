@@ -4,6 +4,12 @@ import { Base } from './Base.js';
 const ELLIPSIS = '…';
 const NO_LINES = Object.freeze([]);
 
+/** Whether caret positions rise with the index, as they do in text that runs left to right only. */
+export function rising(offsets) {
+	for (let i = 1; i < offsets.length; i++) if (offsets[i] < offsets[i - 1]) return false;
+	return true;
+}
+
 /**
  * `text`, shortened with an ellipsis to fit `width` logical pixels in `font`.
  * @param {import('../render/Renderer.js').Renderer} r
@@ -14,6 +20,13 @@ export function fitText(r, font, text, width) {
 	if (full <= width) return [text, full];
 	const offsets = r.textOffsets(font, text), dots = r.measureText(font, ELLIPSIS).x;
 	let n = text.length;
+	if (!rising(offsets)) {
+		// Right-to-left text in it: caret positions are not widths. The longest beginning that fits, by measuring.
+		let lo = 0, hi = n - 1;
+		while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (r.measureText(font, text.slice(0, mid)).x + dots <= width) lo = mid; else hi = mid - 1; }
+		if (lo > 0 && /[\ud800-\udbff]/.test(text[lo - 1])) lo--;
+		return [text.slice(0, lo).trimEnd() + ELLIPSIS, r.measureText(font, text.slice(0, lo)).x + dots];
+	}
 	while (n > 0 && offsets[n] + dots > width) n--;
 	// Do not split a surrogate pair.
 	if (n > 0 && /[\ud800-\udbff]/.test(text[n - 1])) n--;
@@ -137,10 +150,11 @@ export class Text extends Base {
 	/** Caret offsets and line height, measured once per string. */
 	#measure() {
 		const r = this.skin.renderer;
-		return (this._metrics ??= {
-			offsets: r.textOffsets(this._font, this._string),
-			lineHeight: r.measureText(this._font, ' ').y,
-		});
+		if (!this._metrics) {
+			const offsets = r.textOffsets(this._font, this._string);
+			this._metrics = { offsets, rising: rising(offsets), lineHeight: r.measureText(this._font, ' ').y };
+		}
+		return this._metrics;
 	}
 
 	layout(_skin) {
@@ -181,7 +195,9 @@ export class Text extends Base {
 		if (this._wrap) return this.#refreshSizeWrap();
 		this.#clearLines();
 		const pad = this._padding;
-		const p = this._string ? this.skin.renderer.measureText(this._font, this._string) : new Point(1, this._font.size);
+		// Without text it is still a line tall, so that what stands in for the text (a placeholder, the
+		// caret of an empty box) is where the text will be.
+		const p = this._string ? this.skin.renderer.measureText(this._font, this._string) : new Point(1, this.skin.renderer.measureText(this._font, ' ').y);
 		const w = p.x + pad.left + pad.right;
 		const h = Math.max(p.y + pad.top + pad.bottom, this._font.size);
 		if (this.setSize(w, h)) {
@@ -288,7 +304,13 @@ export class Text extends Base {
 			if (line !== last && local >= line.length) local = line.length - 1;
 			return chars + local;
 		}
-		const offsets = this.#measure().offsets;
+		const m = this.#measure(), offsets = m.offsets;
+		if (!m.rising) {
+			// With right-to-left text in it: the caret nearest to x, wherever in the string it is.
+			let best = 0;
+			for (let i = 1; i < offsets.length; i++) if (Math.abs(offsets[i] - x) < Math.abs(offsets[best] - x)) best = i;
+			return best;
+		}
 		let lo = 0, hi = offsets.length - 1;
 		while (lo < hi) {
 			const mid = (lo + hi) >> 1;

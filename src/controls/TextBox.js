@@ -337,8 +337,12 @@ export class TextBox extends Label {
 			return this._moveCaret(dir < 0 ? Math.min(pos, this._cursorEnd) : Math.max(pos, this._cursorEnd));
 		}
 		if (Input.isControlDown) return this._moveCaret(dir < 0 ? this.wordStartBefore(pos) : this.wordStartAfter(pos));
-		// One character as the user sees it, which may be several units of the string.
-		return this._moveCaret(dir < 0 ? previousCaret(this.text, pos) : nextCaret(this.text, pos));
+		// One character as the user sees it, which may be several units of the string, to the side the
+		// arrow points to: in text that runs right to left, the character on the left is the next one.
+		const before = previousCaret(this.text, pos), after = nextCaret(this.text, pos), logical = dir < 0 ? before : after, other = dir < 0 ? after : before;
+		const at = i => this._text.getCharacterPosition(i), here = at(pos);
+		const onSide = i => { const p = at(i); return i !== pos && p.y === here.y && (dir < 0 ? p.x < here.x : p.x > here.x); };
+		return this._moveCaret(onSide(logical) ? logical : onSide(other) ? other : logical);
 	}
 	onKeyLeft(down) { return this.#horizontal(down, -1); }
 	onKeyRight(down) { return this.#horizontal(down, 1); }

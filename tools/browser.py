@@ -1,5 +1,6 @@
 """Shared helpers for the browser tools: a static file server and headless Chrome with WebGPU."""
-import os, sys, base64, io, socket, subprocess, time, contextlib
+import os, sys, base64, io, socket, threading, functools, contextlib
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from playwright.async_api import async_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,16 +28,29 @@ def free_port():
         return s.getsockname()[1]
 
 
+class _QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+class _Server(ThreadingHTTPServer):
+    # Windows defaults to a 5-connection backlog, which drops parallel ES-module fetches.
+    request_queue_size = 128
+    daemon_threads = True
+
+
 @contextlib.contextmanager
 def server(root=ROOT):
-    port = free_port()
-    proc = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"], cwd=root,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(0.6)
+    handler = functools.partial(_QuietHandler, directory=root)
+    httpd = _Server(("127.0.0.1", 0), handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
     try:
         yield f"http://127.0.0.1:{port}"
     finally:
-        proc.terminate()
+        httpd.shutdown()
+        httpd.server_close()
 
 
 @contextlib.asynccontextmanager

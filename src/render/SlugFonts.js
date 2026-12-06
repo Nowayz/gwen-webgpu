@@ -708,7 +708,7 @@ export class SlugFontFace {
 			for (let j = start; j < n; j++) {
 				if (text.charCodeAt(j) >= 0x0300) {
 					if (COMPLEX_TEXT.test(text)) {
-						return { complex: true, singleFace: false, complete: true, count: 0, faces: null, gids: null, pensEm: null, advEm: null, index: null, isSurrogate: null, advanceEm: this.measureComplexEm(text, fallbacks) };
+						return { complex: true, singleFace: false, complete: true, count: 0, faces: null, gids: null, pensEm: null, advEm: null, index: null, isSurrogate: null, advanceEm: this.measureComplexEm(text, fallbacks), caretsEm: /** @type {Float32Array | null} */ (null) };
 					}
 					break;
 				}

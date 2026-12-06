@@ -216,6 +216,20 @@ export declare class SlugFontFace {
         complex: boolean;
         singleFace: boolean;
         complete: boolean;
+        count: number;
+        faces: any;
+        gids: any;
+        pensEm: any;
+        advEm: any;
+        index: any;
+        isSurrogate: any;
+        advanceEm: number;
+        caretsEm: Float32Array | null;
+    } | {
+        caretsEm?: undefined;
+        complex: boolean;
+        singleFace: boolean;
+        complete: boolean;
         count: any;
         faces: any[];
         gids: any;

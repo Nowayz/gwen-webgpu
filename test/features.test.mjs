@@ -3139,3 +3139,69 @@ test('DataGrid and DropDown fast filters and packed sort insertion handle ASCII 
 	grid.dispose();
 	drop.dispose();
 });
+
+test('gray: a colour as a gray of the same brightness, darker for what was saturated', () => {
+	const { grayLevel, grayscalePixels, Color } = G;
+	for (let v = 0; v < 256; v++) assert.equal(grayLevel(v, v, v), v, `gray ${v} stays`);
+	// Weighed as the eye does: green counts most, blue least, and the three add up to white.
+	assert.deepEqual([grayLevel(255, 0, 0), grayLevel(0, 255, 0), grayLevel(0, 0, 255)], [127, 220, 76]);
+	assert.ok(grayLevel(255, 255, 0) > grayLevel(0, 0, 255) + 150, 'yellow is far lighter than blue');
+	// Brighter colours give lighter grays, along any gradient.
+	for (const [r, g, b] of [[1, 0.6, 0.2], [0.2, 0.6, 1], [0.4, 1, 0.4]]) {
+		let last = -1;
+		for (let i = 0; i <= 255; i++) { const v = grayLevel(Math.round(i * r), Math.round(i * g), Math.round(i * b)); assert.ok(v >= last); last = v; }
+		for (const e of [0.3, 0.45, 1]) { last = -1; for (let i = 0; i <= 255; i++) { const v = grayLevel(Math.round(i * r), Math.round(i * g), Math.round(i * b), e); assert.ok(v >= last - 1, 'with emphasis too'); last = v; } }
+	}
+	// Emphasis darkens by saturation: nothing for grays, most for pure colours.
+	assert.equal(grayLevel(200, 200, 200, 0.45), 200);
+	assert.equal(grayLevel(0, 0, 255, 0.45), Math.round(76 * 0.55));
+	assert.equal(grayLevel(238, 243, 250, 0.45), grayLevel(238, 243, 250), 'a faint tint is left exactly as bright as it was');
+	// Shading is made of near-grays: with emphasis or without, every one of them comes out the same.
+	for (let v = 30; v < 256; v += 5) for (const [dr, dg, db] of [[0, 0, 0], [-3, 0, 4], [2, 1, -6], [-8, -4, 0]]) {
+		const r = Math.max(0, v + dr), g = Math.max(0, v + dg), b = Math.min(255, Math.max(0, v + db));
+		if ((Math.max(r, g, b) - Math.min(r, g, b)) / Math.max(r, g, b) <= 0.08) assert.equal(grayLevel(r, g, b, 0.45), grayLevel(r, g, b), `(${r}, ${g}, ${b})`);
+	}
+	// What the default sheet relies on: white text on its selection blue and its highlight yellow.
+	const contrast = (a, b) => { const l = v => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }; return (l(Math.max(a, b)) + 0.05) / (l(Math.min(a, b)) + 0.05); };
+	assert.ok(contrast(255, grayLevel(51, 153, 255, 0.45)) > 4.5 && contrast(255, grayLevel(51, 153, 255)) < 3.5, 'the selection needs the emphasis to carry white text');
+	assert.ok(contrast(255, grayLevel(255, 229, 90, 0.45)) > contrast(255, grayLevel(255, 229, 90)) * 1.8);
+	const c = new Color(48, 140, 230, 128).toGray();
+	assert.deepEqual([c.r === c.g && c.g === c.b, c.a], [true, 128]);
+	assert.ok(new Color(48, 140, 230).toGray(0.45).r < c.r);
+	// Pixels in place: colour goes, alpha stays, the default emphasis is the skin's.
+	const pixels = { data: new Uint8ClampedArray([255, 0, 0, 255, 10, 20, 30, 40, 99, 99, 99, 7, 0, 0, 255, 0]) };
+	grayscalePixels(pixels, 0);
+	assert.deepEqual([...pixels.data], [127, 127, 127, 255, grayLevel(10, 20, 30), grayLevel(10, 20, 30), grayLevel(10, 20, 30), 40, 99, 99, 99, 7, 76, 76, 76, 0]);
+	const again = { data: new Uint8ClampedArray([0, 0, 255, 255]) };
+	grayscalePixels(again);
+	assert.deepEqual([...again.data], [42, 42, 42, 255]);
+});
+
+test('bidirectional text: levels, visual order and where carets stand', async () => {
+	const { bidiLevels, visualRuns, caretOffsets, caretStops } = await import('../src/render/Bidi.js');
+	const levels = s => [...bidiLevels(s)].join('');
+	assert.equal(levels('abc, 12.5%'), '0000000000');
+	assert.equal(levels('שלום'), '1111');
+	assert.equal(levels('abc שלום def'), '000011110000', 'the spaces around stay with the left-to-right text');
+	assert.equal(levels('שלום 123 עולם'), '1111122211111', 'a number inside runs left to right, the spaces with the Hebrew');
+	assert.equal(levels('مرحبا 12.5%'), '11111122220', 'after Arabic letters the number with its point is one; the per cent sign is not part of it');
+	assert.equal(levels('aאַb'), '0110', 'a mark goes with its letter');
+	assert.equal(levels('שלום, עולם!'), '11111111110', 'punctuation between takes the direction, at the end it does not');
+	assert.equal(levels('x א-ב 3-4'), '001111222', 'a number after right-to-left text carries on from it, one level up');
+	assert.deepEqual(visualRuns(bidiLevels('abc שלום def')), [[0, 4, 0], [4, 8, 1], [8, 12, 0]]);
+	assert.deepEqual(visualRuns(bidiLevels('שלום 123 עולם')), [[8, 13, 1], [5, 8, 2], [0, 5, 1]], 'the last word is leftmost, the number between');
+	// Carets, with every character ten wide and marks nothing.
+	const measure = s => [...s].filter(c => !/[\p{M}\u200d]/u.test(c)).length * 10;
+	assert.deepEqual([...caretOffsets('abc', measure)], [0, 10, 20, 30]);
+	assert.deepEqual([...caretOffsets('שלום', measure)], [40, 30, 20, 10, 0], 'right to left: the first caret is at the right end');
+	assert.deepEqual([...caretOffsets('abc שלום def', measure)], [0, 10, 20, 30, 40, 70, 60, 50, 40, 90, 100, 110, 120]);
+	assert.deepEqual([...caretOffsets('שלום 123 עולם', measure)], [130, 120, 110, 100, 90, 80, 60, 70, 80, 40, 30, 20, 10, 0]);
+	assert.deepEqual([...caretOffsets('aאַב', measure)], [0, 10, 30, 20, 10], 'no caret between a letter and its mark: that index has the place of the letter\'s start');
+	assert.deepEqual([...caretStops('éx👍🏽y')], [1, 0, 1, 1, 0, 0, 0, 1, 1]);
+	assert.deepEqual([...caretOffsets('', measure)], [0]);
+	// Joining letters are measured as they stand in the word: the piece gets a joiner after it.
+	const pieces = [];
+	caretOffsets('بباب', s => { pieces.push(s); return measure(s); });
+	assert.ok(pieces.includes('بـ') && pieces.includes('ببـ') && pieces.includes('ـ'), 'beh before beh and before alef: measured joined, with a tatweel that is taken off again');
+	assert.deepEqual([...caretOffsets('بباب', measure)], [40, 30, 20, 10, 0]);
+});

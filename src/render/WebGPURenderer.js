@@ -12,6 +12,7 @@ import { State } from '../core/State.js';
 import { Renderer, Texture } from './Renderer.js';
 import { SlugFontRegistry, loadSlugFontSource } from './SlugFonts.js';
 import { SlugShapeCache } from './SlugShapes.js';
+import { caretOffsets } from './Bidi.js';
 
 /**
  * WebGPU renderer powered exclusively by OpenSlug for font glyph and applicable
@@ -1859,10 +1860,12 @@ export class WebGPURenderer extends Renderer {
 
 	/**
 	 * @param {string|ImageBitmap|HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageData|Blob} source
-	 * @param {{ readable?: boolean, atlas?: boolean }} [options] `readable` keeps the pixels for pixelColour()
+	 * @param {{ readable?: boolean, atlas?: boolean, filter?: ((pixels: ImageData) => void)|null }} [options] `readable` keeps
+	 *   the pixels for pixelColour(); `filter` changes them in place before the texture is made of them
 	 */
 	loadTexture(source, options = {}) {
-		const name = typeof source === 'string' ? source : '';
+		// A filtered texture is not the image of that name: it is not shared with it.
+		const name = typeof source === 'string' && !options.filter ? source : '';
 		if (name) {
 			const shared = this.#textures.get(name);
 			if (shared) { shared.refs++; return shared; }
@@ -1876,7 +1879,7 @@ export class WebGPURenderer extends Renderer {
 		return texture;
 	}
 
-	async #load(texture, source, { readable = false, atlas = true }) {
+	async #load(texture, source, { readable = false, atlas = true, filter = null }) {
 		let image = source;
 		if (typeof source === 'string') image = await fetchImage(source);
 		else if (source instanceof Blob || (typeof ImageData !== 'undefined' && source instanceof ImageData)) image = await createImageBitmap(source);
@@ -1884,10 +1887,16 @@ export class WebGPURenderer extends Renderer {
 		if (!w || !h) throw new Error('Image has no size.');
 		texture.width = w;
 		texture.height = h;
-		if (readable) {
+		if (readable || filter) {
 			const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true });
 			ctx.drawImage(image, 0, 0);
-			texture.pixels = ctx.getImageData(0, 0, w, h);
+			const pixels = ctx.getImageData(0, 0, w, h);
+			if (filter) {
+				// The texture is made of the pixels as the filter leaves them, and read back as such.
+				filter(pixels);
+				image = await createImageBitmap(pixels);
+			}
+			if (readable) texture.pixels = pixels;
 		}
 		if (texture.refs <= 0) return;
 		texture.source = image instanceof ImageBitmap ? image : await createImageBitmap(image);
@@ -1961,9 +1970,19 @@ export class WebGPURenderer extends Renderer {
 		const shape = face.shape(text, this.#fonts.fallbacks, true);
 		const s = font.size;
 		if (shape.complex) {
-			for (let i = 1; i <= text.length; i++) {
-				out[i] = face.measureComplexEm(text.slice(0, i), this.#fonts.fallbacks) * s;
+			// Complex/RTL text has no monotonic per-character advances. Work out carets from piece widths
+			// in visual order (see Bidi.js) once per string in scale-independent em units.
+			if (!shape.caretsEm) {
+				const fallbacks = this.#fonts.fallbacks;
+				const carets = caretOffsets(text, piece => face.measureEm(piece, fallbacks));
+				let widest = 0;
+				for (let i = 0; i < carets.length; i++) if (carets[i] > widest) widest = carets[i];
+				const fit = widest > 0 ? shape.advanceEm / widest : 1;
+				for (let i = 0; i < carets.length; i++) carets[i] *= fit;
+				shape.caretsEm = carets;
 			}
+			const carets = shape.caretsEm;
+			for (let i = 0; i <= text.length; i++) out[i] = carets[i] * s;
 			return out;
 		}
 		if (shape.singleFace && !shape._advEm) {

@@ -5,6 +5,7 @@ import { Anim, AnimCallback } from '../core/Anim.js';
 import { Input } from '../input/Input.js';
 import { Base } from './Base.js';
 import { VirtualList } from './VirtualList.js';
+import { rising } from './Text.js';
 
 /** Kinds of token a tokenizer hands out; the editor has a colour for each. */
 export const Token = Object.freeze({ text: 0, keyword: 1, type: 2, number: 3, string: 4, comment: 5, function: 6, punctuation: 7, meta: 8 });
@@ -648,6 +649,11 @@ export class CodeEditor extends VirtualList {
 		const offsets = row instanceof CodeLine ? this.#shown(row, skin.renderer, m.font).offsets : skin.renderer.textOffsets(m.font, display);
 		const target = x - m.gutter;
 		let lo = 0, hi = display.length;
+		if (!rising(offsets)) {
+			// Right-to-left text in the line: the caret nearest to x, wherever in the line it is.
+			for (let i = 1; i <= hi; i++) if (Math.abs(offsets[i] - target) < Math.abs(offsets[lo] - target)) lo = i;
+			return this.#colAt(text, lo);
+		}
 		while (lo < hi) {
 			const mid = (lo + hi) >> 1;
 			if ((offsets[mid] + offsets[mid + 1]) / 2 < target) lo = mid + 1; else hi = mid;
@@ -754,7 +760,7 @@ export class CodeEditor extends VirtualList {
 		if (this.hasSelection && i >= start.line && i <= end.line) {
 			const a = i === start.line ? xOf(dcolOf(start.col)) : textX, b = i === end.line ? xOf(dcolOf(end.col)) : xOf(display.length) + m.charWidth * 0.6;
 			r.setDrawColor(accent.withAlpha(Math.round(accent.a * (focused ? 0.4 : 0.2))));
-			r.drawFilledRect(Math.round(a), 0, Math.max(1, Math.round(b - a)), h);
+			r.drawFilledRect(Math.round(Math.min(a, b)), 0, Math.max(1, Math.round(Math.abs(b - a))), h);
 		}
 		// The text: of a long line, only the stretch in the clip rectangle.
 		const left = r.clipX - r.offsetX - textX, right = left + r.clipW;
@@ -782,7 +788,8 @@ export class CodeEditor extends VirtualList {
 				a = Math.max(a, from);
 				b = Math.min(b, to);
 				r.setDrawColor(colors[tokens[t + 1]] ?? colors[0]);
-				r.renderText(font, xOf(a), y, display.slice(a, b));
+				// A stretch that runs right to left starts at its other end.
+				r.renderText(font, Math.min(xOf(a), xOf(b)), y, display.slice(a, b));
 			}
 		}
 		// Diagnostics under what they are about.

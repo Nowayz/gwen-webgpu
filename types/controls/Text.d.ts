@@ -1,5 +1,7 @@
 import { Rect } from '../core/types.js';
 import { Base } from './Base.js';
+/** Whether caret positions rise with the index, as they do in text that runs left to right only. */
+export declare function rising(offsets: any): boolean;
 /**
  * `text`, shortened with an ellipsis to fit `width` logical pixels in `font`.
  * @param {import('../render/Renderer.js').Renderer} r
@@ -29,7 +31,11 @@ export declare class Text extends Base {
     _textChanged: boolean;
     /** @type {Text[]} */
     _lines: Text[];
-    _metrics: any;
+    _metrics: {
+        offsets: any;
+        rising: boolean;
+        lineHeight: any;
+    };
     constructor(parent: any, name: any);
     get font(): any;
     set font(font: any);

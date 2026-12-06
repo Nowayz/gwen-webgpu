@@ -140,8 +140,18 @@ export declare class Renderer {
      * MeasureText loop GWEN used for carets and hit testing.
      */
     textOffsets(font: any, text: any): Float32Array<any>;
-    /** @returns {Texture} immediately; see Texture.ready / Texture.onLoad */
-    loadTexture(source: any, _options: any): Texture;
+    /**
+     * @param source a URL, an image, a Blob or ImageData
+     * @param {{ readable?: boolean, atlas?: boolean, filter?: ((pixels: ImageData) => void)|null }} [_options]
+     *   `readable` keeps the pixels for pixelColour(); `atlas: false` gives the texture a page of its own;
+     *   `filter` changes the pixels in place before the texture is made of them (a skin sheet in gray)
+     * @returns {Texture} immediately; see Texture.ready / Texture.onLoad
+     */
+    loadTexture(source: any, _options?: {
+        readable?: boolean;
+        atlas?: boolean;
+        filter?: ((pixels: ImageData) => void) | null;
+    }): Texture;
     freeTexture(_texture: any): void;
     pixelColour(texture: any, x: any, y: any, fallback?: Color): Color;
     drawLinedRect(x: any, y: any, w: any, h: any): void;

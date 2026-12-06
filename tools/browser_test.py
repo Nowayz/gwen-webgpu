@@ -505,8 +505,54 @@ async def main():
             check("the tree grid opens and closes tens of thousands of rows in frames", took[0] > 40000 and took[1] < 400, str(took))
             await ev("setSkin('textured')")
 
+            # --- carets in right-to-left and mixed text through OpenSlug + Bidi.js
+            bidi_check = await ev("""(() => {
+                const font = canvas.skin.defaultFont, out = {};
+                for (const text of ["שלום עולם", "abc שלום def", "שלום 123 עולם", "مرحبا بالعالم", "Hello مرحبا שלום!"]) {
+                    const o = renderer.textOffsets(font, text), w = renderer.measureText(font, text).x;
+                    let lo = Infinity, hi = -Infinity;
+                    for (const x of o) { if (x < lo) lo = x; if (x > hi) hi = x; }
+                    out[text] = [+(lo).toFixed(2), +(hi).toFixed(2), w, o[0] > o[1] || text.startsWith('abc') || text.startsWith('Hello')];
+                }
+                return out; })()""")
+            check("carets in RTL and mixed text stay within OpenSlug layout bounds and follow visual run order", all(v[0] >= -0.5 and abs((int(-(-v[1] // 1)) + 1) - v[2]) <= 1 and v[3] for v in bidi_check.values()), str(bidi_check))
+            rtl = await ev("""(() => { const tb = new G.TextBox(canvas); tb.setBounds(300, 300, 200, 22); tb.text = 'שלום abc'; canvas.doThink(); tb.focus(); tb.cursorPos = 0;
+                const key = k => { canvas.inputKey(k, true); canvas.inputKey(k, false); return tb.cursorPos; };
+                const left = [key(G.Key.Left), key(G.Key.Left)], right = key(G.Key.Right);
+                const o = renderer.textOffsets(tb._text.font, tb.text), p = tb._text.localPosToCanvas(o[3] + 0.5, 5);
+                canvas.inputMouseMoved(p.x, p.y, 0, 0); canvas.inputMouseButton(0, true); canvas.inputMouseButton(0, false);
+                const clicked = tb.cursorPos; tb.dispose(); return [left, right, clicked, o[0] > o[1] && o[1] > o[2]]; })()""")
+            check("in right-to-left text the Left key moves the caret left, which is on in the text, and a click finds its letter", rtl == [[1, 2], 1, 3, True], str(rtl))
+
+            # --- the GWEN sheet without its colour
+            await ev("setSkin('gray'); app.select('Tree View')"); await pg.mouse.move(1000, 700); await pg.wait_for_timeout(400)
+            coloured = await ev("""(() => { const seen = new Set(), found = [];
+                const walk = (o, path) => { for (const [k, v] of Object.entries(o)) { if (v instanceof G.Color) { if (v.r !== v.g || v.g !== v.b) found.push(path + k); } else if (v && typeof v === 'object' && !seen.has(v)) { seen.add(v); walk(v, path + k + '.'); } } };
+                walk(canvas.skin.colors, ''); return found; })()""")
+            check("the gray skin's own colours are grays; what stands for data keeps its colour", coloured and all(c.split('.')[0] in ("toast", "console", "graph") for c in coloured), str(coloured))
+            await ev("app.statusBar.hide(); app.output.clear()"); await pg.wait_for_timeout(100)
+            gray = Image.open(io.BytesIO(base64.b64decode((await ev("snap()")).split(",", 1)[1]))).convert("RGB")
+            red, green, blue = gray.split()
+            check("a page drawn in it has no pixel with colour", ImageChops.difference(red, green).getbbox() is None and ImageChops.difference(green, blue).getbbox() is None)
+            most = "(() => { const d = canvas.skin.texture.pixels.data; let m = 0; for (let i = 0; i < d.length; i += 4) m = Math.max(m, Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])); return m; })()"
+            check("nor has its sheet", await ev(most) == 0, str(await ev(most)))
+            # Text in the gray skin can be read: measured in a frame, the darkest and the lightest pixel of a
+            # category header and of a list entry, an alternate entry and the selected one.
+            weak = await ev("""(async () => { const url = await snap(), img = new Image(); img.src = url; await img.decode();
+                const c = new OffscreenCanvas(img.width, img.height).getContext('2d'); c.drawImage(img, 0, 0); const k = img.width / canvas.width;
+                const light = v => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+                const named = n => find(app.list, c => c.name === n), out = {};
+                for (const [name, e] of [['header', find(app.list, c => c.text === 'Basic')], ['entry', named('Button')], ['alternate entry', named('Label')], ['selected entry', named('Tree View')]]) {
+                    const p = e.localPosToCanvas(0, 0), d = c.getImageData(Math.round(p.x * k) + 2, Math.round(p.y * k) + 2, Math.round(e.width * k) - 4, Math.round(e.height * k) - 4).data;
+                    let lo = 255, hi = 0; for (let i = 0; i < d.length; i += 4) { lo = Math.min(lo, d[i]); hi = Math.max(hi, d[i]); }
+                    out[name] = +((light(hi) + 0.05) / (light(lo) + 0.05)).toFixed(1); }
+                return out; })()""")
+            check("text in the gray skin stands out from what it is written on (contrast of 4 or more)", all(v >= 4 for v in weak.values()), str(weak))
+            await ev("setSkin('textured'); app.statusBar.show()"); await pg.wait_for_timeout(200)
+            check("the skin in colour, loaded from the same file, keeps its colour", await ev(most) > 100, str(await ev(most)))
+
             # --- screenshots of the new controls in each skin family
-            for skin, page in [("dark", "Inputs"), ("light", "Data Grid"), ("dark", "Tweak Panel"), ("light", "Curves & Gradients"), ("textured", "Tree View"), ("dark", "Code Editor"), ("dark", "Timeline"), ("light", "Buffer View"), ("dark", "Tree Grid")]:
+            for skin, page in [("dark", "Inputs"), ("light", "Data Grid"), ("dark", "Tweak Panel"), ("gray", "Tweak Panel"), ("light", "Curves & Gradients"), ("textured", "Tree View"), ("dark", "Code Editor"), ("dark", "Timeline"), ("light", "Buffer View"), ("dark", "Tree Grid")]:
                 if page == "Code Editor": await ev("(() => { const e = find(app.pages['Code Editor'], c => c instanceof G.CodeEditor); e.text = e.text.length > 5000 ? app.pages['Code Editor'].shader : e.text; })()")
                 await ev(f"setSkin('{skin}'); app.select({page!r})"); await pg.mouse.move(1000, 700); await pg.wait_for_timeout(400)
                 await ev(quiet); await pg.wait_for_timeout(100)
