@@ -144,17 +144,21 @@ OpenSlug batches.
   GWEN text always renders with OpenSlug adaptive 4×4 supersampling
   (`ShaderFlags.Super`), and `renderer.slugWeight` (`'auto' | boolean`)
   controls OpenSlug's optical weight boost (`ShaderFlags.Weight`) — `'auto'`
-  uses OpenSlug's luminance-adaptive weighting (`weightMode: 'adaptive'`) on
-  linear-light `*-srgb` targets so dark ink on bright surfaces keeps crisp
-  weight while bright ink on dark surfaces blends purely linearly without
-  bloating.
+  uses per-pixel backdrop-aware perceptual linear blending
+  (`weightMode: 'backdrop'` via `OpenSlugBackdrop` and an overlap-safe layer
+  scheduler) on linear-light `*-srgb` targets so arbitrary foreground and
+  background colour pairs — including light-on-dark muted text, dark-on-midtone
+  surfaces, mid-bright ink on white, and glyphs straddling split or 3D
+  backgrounds — match perceptual stroke weight without haloing or bloating
+  (falling back to single-pass `'adaptive'` when `COPY_SRC` is unavailable).
 - **Opacity.** `control.opacity`, `fadeIn()` and `fadeOut()` apply to whole subtrees.
 - **Sprites** of textured skins are sampled half a texel inside their slice,
   so fractional scales never bleed in neighbouring sprites.
 - **Colour space.** `WebGPURenderer.create()` (and `ThreeOverlay.create()`)
   configure an `-srgb` swapchain view format (`bgra8unorm-srgb` /
-  `rgba8unorm-srgb`) by default so OpenSlug coverage and antialiased shapes
-  blend in physically linear light against dark and coloured backgrounds.
+  `rgba8unorm-srgb`, with `GPUTextureUsage.COPY_SRC` for backdrop snapshots)
+  by default so OpenSlug coverage and antialiased shapes blend in physically
+  linear light against dark, coloured, and 3D backgrounds.
   `renderer.colorSpace` is `'auto'` (linear for `*-srgb` targets), `'srgb'`
   (opts out of `-srgb` view formats) or `'linear'`, for sRGB, float and HDR
   targets.
@@ -167,9 +171,9 @@ OpenSlug batches.
 To draw over your own WebGPU frame without three.js:
 
 ```js
-renderer.output = { view, width, height, format, encoder, clearColor: null };
+renderer.output = { view, texture, width, height, format, encoder, clearColor: null };
 canvas.doThink();
-canvas.renderCanvas();           // records into `encoder`; you submit
+canvas.renderCanvas();           // records into `encoder`; you submit (omit `texture` for single-pass fallback)
 ```
 
 ## Large data
@@ -180,9 +184,9 @@ A frame costs what is on screen and what changed, not what exists. Measured in
 | | |
 | --- | --- |
 | `VirtualList`, 10,000,000,000 rows | scroll frame 0.03 ms; the last row can be reached |
-| `DataGrid`, 1,000,000 rows | scroll frame 0.3 ms with drawing; sort by a number column 52 ms (browser) / 60 ms (Node), by text 187 ms (browser) / 397 ms (Node); a row added while sorted 0.06 ms; a filter runs 7 ms a frame and shows matches as it finds them |
+| `DataGrid`, 1,000,000 rows | scroll frame 0.4 ms with drawing; sort by a number column 53 ms (browser) / 60 ms (Node), by text 191 ms (browser) / 397 ms (Node); a row added while sorted 0.06 ms; a filter runs 7 ms a frame and shows matches as it finds them |
 | `DataGrid` with a model, 100,000,000 rows | opens in 1.3 ms, uses no memory per row |
-| `DataGrid`, 1,000 columns | scroll frame 0.5–0.8 ms: only the columns in view are drawn |
+| `DataGrid`, 1,000 columns | scroll frame 0.6–0.9 ms: only the columns in view are drawn |
 | `TreeView`, 1,000,000 nodes | expand all 14 ms; open or close one group 1 ms |
 | `Console`, lines of 20,000 characters | scroll frame 1.1 ms |
 | `CodeEditor`, 1,000,000 lines | loads in 18 ms; a keystroke 0.02 ms, Enter 0.1 ms, scroll frame 0.03 ms |
@@ -318,7 +322,7 @@ white, meant for text on that skin's dark panels.)
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
 - `npm run test:browser` – drives both demos in headless Chrome/Edge through real WebGPU with real mouse and
-  keyboard events (161 checks: interaction, replay correctness also while scrolling and dragging, OpenSlug linear-sRGB rendering, RTL carets, grayscale skin contrast, the large-data controls, device loss,
+  keyboard events (162 checks: interaction, replay correctness also while scrolling and dragging, OpenSlug linear-sRGB & backdrop-aware blending, RTL carets, grayscale skin contrast, the large-data controls, device loss,
   fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome/Edge that nothing is cut off (see "When there is not enough room").
 - `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames

@@ -51,12 +51,18 @@ export class ThreeOverlay {
 		if (ctx && srgbFormat !== baseFormat) {
 			const prev = ctx.getConfiguration?.();
 			if (prev) {
+				const viewFormats = prev.viewFormats ? [...new Set([...prev.viewFormats, srgbFormat])] : [srgbFormat];
+				const usage = (prev.usage ?? GPUTextureUsage.RENDER_ATTACHMENT) | GPUTextureUsage.COPY_SRC;
 				try {
-					const viewFormats = prev.viewFormats ? [...new Set([...prev.viewFormats, srgbFormat])] : [srgbFormat];
-					ctx.configure({ ...prev, device, format: prev.format ?? baseFormat, viewFormats });
+					ctx.configure({ ...prev, device, format: prev.format ?? baseFormat, viewFormats, usage });
 					format = srgbFormat;
 				} catch {
-					format = baseFormat;
+					try {
+						ctx.configure({ ...prev, device, format: prev.format ?? baseFormat, viewFormats });
+						format = srgbFormat;
+					} catch {
+						format = baseFormat;
+					}
 				}
 			}
 		}
@@ -111,7 +117,7 @@ export class ThreeOverlay {
 		const texture = context.getCurrentTexture();
 		const format = this.renderer.format;
 		const view = format !== texture.format ? texture.createView({ format }) : texture.createView();
-		this.renderer.output = { view, width: texture.width, height: texture.height, format, clearColor: null };
+		this.renderer.output = { view, texture, width: texture.width, height: texture.height, format, clearColor: null };
 		try {
 			canvas.renderCanvas();
 		} finally {

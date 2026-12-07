@@ -1,4 +1,5 @@
 import {
+	OpenSlugBackdrop,
 	OpenSlugRenderer,
 	SLUG_VERTEX_STRIDE,
 	SLUG_VERTEX_WORDS,
@@ -247,7 +248,7 @@ class CacheTarget {
 			label: 'gwen-cache',
 			size: [width, height],
 			format: this.format,
-			usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+			usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
 		});
 		this.view = this.texture.createView();
 		this.bindGroup = renderer._textureBindGroup(this.view);
@@ -255,8 +256,12 @@ class CacheTarget {
 		this.viewBinding = renderer._viewBinding(width, height, linear);
 		this.mvp = mat4Ortho(0, width, height, 0);
 		this.batches = [];
+		/** @type {OpenSlugBackdrop|null} */
+		this.backdrop = null;
 	}
 	destroy() {
+		this.backdrop?.destroy();
+		this.backdrop = null;
 		this.texture.destroy();
 		this.viewBinding.buffer.destroy();
 	}
@@ -353,9 +358,12 @@ export class WebGPURenderer extends Renderer {
 			slugWeight: options.slugWeight,
 			slugSupersample: options.slugSupersample,
 		});
-		renderer.#contextConfig = configured.viewFormats.length
-			? { format: configured.baseFormat, viewFormats: configured.viewFormats, alphaMode }
-			: { format: configured.baseFormat, alphaMode };
+		renderer.#contextConfig = {
+			format: configured.baseFormat,
+			alphaMode,
+			...(configured.viewFormats.length ? { viewFormats: configured.viewFormats } : {}),
+			...(configured.usage !== undefined ? { usage: configured.usage } : {}),
+		};
 		if (owns) renderer.#deviceOptions = { powerPreference: options.powerPreference };
 		if (options.defaultFonts !== false) await renderer.loadDefaultFonts(options.fontBaseUrl);
 		if (options.fonts) {
@@ -405,9 +413,9 @@ export class WebGPURenderer extends Renderer {
 		this.colorSpace = colorSpace ?? 'auto';
 		/**
 		 * OpenSlug optical weight boost (`ShaderFlags.Weight`).
-		 * `'auto'` enables luminance-adaptive weighting (`weightMode: 'adaptive'`) on linear-light
-		 * targets (full `sqrt(cov)` for dark ink on bright surfaces, pure linear coverage for bright
-		 * ink on dark surfaces); `true` forces uniform `sqrt(cov)`; `false` disables it.
+		 * `'auto'` enables per-pixel backdrop-aware perceptual linear blending (`weightMode: 'backdrop'`)
+		 * on linear-light targets when `COPY_SRC` is available (falling back to single-pass `'adaptive'`
+		 * otherwise); `true` forces uniform `sqrt(cov)`; `false` disables it.
 		 * @type {boolean|'auto'}
 		 */
 		this.slugWeight = slugWeight;
@@ -419,9 +427,10 @@ export class WebGPURenderer extends Renderer {
 		/**
 		 * Where the next frame goes. Leave null to draw to `context`. To composite
 		 * the GUI over your own frame set
-		 * `{ view, width, height, format?, encoder?, clearColor? }`: with an
+		 * `{ view, texture?, width, height, format?, encoder?, clearColor? }`: with an
 		 * `encoder` the passes are recorded into it and not submitted; with
-		 * `clearColor: null` the existing contents are kept.
+		 * `clearColor: null` the existing contents are kept; pass `texture` (with
+		 * `GPUTextureUsage.COPY_SRC`) for per-pixel backdrop-aware text blending.
 		 */
 		this.output = null;
 		/** Background used when the renderer clears its own context. */
@@ -429,7 +438,7 @@ export class WebGPURenderer extends Renderer {
 		/** Replay unchanged subtrees from the previous frame (see Base.doRender). */
 		this.replayEnabled = true;
 		/** Counters for the last finished frame; gpuMs needs a gpuTimer. */
-		this.stats = { quads: 0, drawCalls: 0, passes: 0, replayed: 0, bytes: 0, gpuMs: NaN, slugVertices: 0, slugTriangles: 0, slugDrawCalls: 0, slugShaderFlags: 0 };
+		this.stats = { quads: 0, drawCalls: 0, passes: 0, backdropCopies: 0, replayed: 0, bytes: 0, gpuMs: NaN, slugVertices: 0, slugTriangles: 0, slugDrawCalls: 0, slugShaderFlags: 0 };
 		/**
 		 * A GpuTimer measuring the GUI's passes (as 'gui') when the renderer
 		 * submits its own work. Assign `new GpuTimer(renderer.device)`.
@@ -458,6 +467,9 @@ export class WebGPURenderer extends Renderer {
 	#destroyed = false;
 	/** @type {OpenSlugRenderer} */
 	#slug;
+	/** @type {OpenSlugBackdrop|null} */
+	#backdrop = null;
+	#layerPool = [];
 	/** @type {SlugFontRegistry} */
 	#fonts;
 	/** @type {SlugShapeCache} */
@@ -470,7 +482,7 @@ export class WebGPURenderer extends Renderer {
 	/** @type {Parameters<OpenSlugRenderer['drawSubMesh']>[7]} */
 	#subMeshOpts = { mvp: undefined, viewportWidth: 0, viewportHeight: 0, shaderFlags: 0, scissorRect: undefined };
 	/** @type {import('openslug').RenderPassOptions} */
-	#renderRangeOpts = { format: 'bgra8unorm', linearVertexColor: false, weightMode: 'adaptive', viewportWidth: 0, viewportHeight: 0 };
+	#renderRangeOpts = { format: 'bgra8unorm', linearVertexColor: false, weightMode: 'backdrop', backdrop: undefined, viewportWidth: 0, viewportHeight: 0 };
 	#sx0 = 0;
 	#sy0 = 0;
 	#sx1 = 0;
@@ -485,10 +497,12 @@ export class WebGPURenderer extends Renderer {
 		this.#fontGpu.clear();
 		this.#initPipelineState();
 		this.#initAtlas();
+		this.#backdrop?.destroy();
+		this.#backdrop = new OpenSlugBackdrop(this.device);
 		this.#slug = new OpenSlugRenderer(this.device, {
 			format: this.format,
 			linearVertexColor: this.#useLinear(this.format),
-			weightMode: this.slugWeight === true ? 'uniform' : 'adaptive',
+			weightMode: this.slugWeight === true ? 'uniform' : 'backdrop',
 		});
 		this.#watchDevice(this.device);
 	}
@@ -785,21 +799,38 @@ export class WebGPURenderer extends Renderer {
 		if (iNeed > this.#slugCur.iCap) this.#slugCur.resizeIndices(Math.max(iNeed, this.#slugCur.iCap * 2), this.#slugICount);
 	}
 
-	#appendQuad(bindGroup, variant, count) {
+	#appendQuad(bindGroup, variant, count, x0, y0, x1, y1) {
 		const batch = this.#batch;
 		if (batch && batch.kind === 'quad' && batch.bindGroup === bindGroup && batch.variant === variant) {
 			batch.count += count;
+			if (x0 < batch.bx0) batch.bx0 = x0;
+			if (y0 < batch.by0) batch.by0 = y0;
+			if (x1 > batch.bx1) batch.bx1 = x1;
+			if (y1 > batch.by1) batch.by1 = y1;
 		} else {
-			this.#batches.push((this.#batch = { kind: 'quad', bindGroup, variant, first: this.#quadCount, count }));
+			this.#batches.push((this.#batch = {
+				kind: 'quad', bindGroup, variant, first: this.#quadCount, count,
+				bx0: x0, by0: y0, bx1: x1, by1: y1,
+			}));
 		}
 		this.#quadCount += count;
 	}
 
-	#appendSlug(source, shaderFlags, scissor, vCount, iCount) {
+	#appendSlug(source, shaderFlags, scissor, vCount, iCount, x0, y0, x1, y1) {
 		const batch = this.#batch;
-		if (batch && batch.kind === 'slug' && batch.source === source && batch.shaderFlags === shaderFlags && scissorEqual(batch.scissor, scissor)) {
+		// Keep non-collinear consecutive weighted-text draws in separate recording batches so their
+		// bounding boxes stay tight for overlap checks; queuePassSlug re-coalesces them into one GPU draw.
+		const canMerge = batch && batch.kind === 'slug' && batch.source === source && batch.shaderFlags === shaderFlags && scissorEqual(batch.scissor, scissor)
+			&& (!(shaderFlags & ShaderFlags.Weight)
+				|| (y0 >= batch.by0 - 4 && y1 <= batch.by1 + 4 && x0 <= batch.bx1 + 12 && x1 >= batch.bx0 - 12)
+				|| (x0 <= batch.bx1 && x1 >= batch.bx0 && y0 <= batch.by1 + 8 && y1 >= batch.by0 - 8));
+		if (canMerge) {
 			batch.vCount += vCount;
 			batch.iCount += iCount;
+			if (x0 < batch.bx0) batch.bx0 = x0;
+			if (y0 < batch.by0) batch.by0 = y0;
+			if (x1 > batch.bx1) batch.bx1 = x1;
+			if (y1 > batch.by1) batch.by1 = y1;
 		} else {
 			this.#batches.push((this.#batch = {
 				kind: 'slug',
@@ -810,6 +841,10 @@ export class WebGPURenderer extends Renderer {
 				vCount,
 				firstI: this.#slugICount,
 				iCount,
+				bx0: x0,
+				by0: y0,
+				bx1: x1,
+				by1: y1,
 			}));
 		}
 		this.#slugVCount += vCount;
@@ -817,7 +852,7 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	/** Copies vertices & indices from a built OpenSlugMeshData into `#slugCur` and records a slug batch. */
-	#appendSlugMesh(source, mesh, extraFlags = 0, scissor = null) {
+	#appendSlugMesh(source, mesh, extraFlags = 0, scissor = null, x0 = 0, y0 = 0, x1 = 0, y1 = 0) {
 		const vCnt = mesh.vertexCount, iCnt = mesh.indexCount;
 		if (!vCnt || !iCnt) return;
 		this.#reserveSlug(vCnt, iCnt);
@@ -827,7 +862,7 @@ export class WebGPURenderer extends Renderer {
 		const srcIdx = mesh.indices, dstIdx = this.#slugCur.idx;
 		for (let i = 0; i < iCnt; i++) dstIdx[baseI + i] = baseV + srcIdx[i];
 		const flags = (mesh.shaderFlags | extraFlags) & 0xff;
-		this.#appendSlug(source, flags, scissor, vCnt, iCnt);
+		this.#appendSlug(source, flags, scissor, vCnt, iCnt, x0, y0, x1, y1);
 	}
 
 	/** Appends one non-Slug quad (texture, 4-corner bilinear gradient, or soft blur shadow). */
@@ -875,7 +910,7 @@ export class WebGPURenderer extends Renderer {
 		F[i + 12] = a0; F[i + 13] = a1; F[i + 14] = a2; F[i + 15] = a3;
 		F[i + 16] = b0; F[i + 17] = b1; F[i + 18] = b2; F[i + 19] = 0;
 		U[i + 20] = kind; U[i + 21] = 0; U[i + 22] = 0; U[i + 23] = 0;
-		this.#appendQuad(bindGroup, variant, 1);
+		this.#appendQuad(bindGroup, variant, 1, x0, y0, x1, y1);
 		this.#primCount++;
 	}
 
@@ -918,12 +953,11 @@ export class WebGPURenderer extends Renderer {
 		if (x1 > this.#bx1) this.#bx1 = x1;
 		if (y1 > this.#by1) this.#by1 = y1;
 
-		// Reuse active unscissored standard-coverage OpenSlug batch (SOLID_QUAD_SENTINEL ignores textures),
-		// avoiding temporary LRU polyline albums so replayed solid rects never pin evicted curves.
+		// Reuse active unscissored standard-coverage shape batch (SOLID_QUAD_SENTINEL ignores textures),
+		// never joining font batches so background geometry stays separate from weighted text.
 		const active = this.#batch;
-		const transient = active && active.source && typeof active.source === 'object' && 'album' in active.source;
-		const canJoin = active && active.kind === 'slug' && !active.scissor && !transient && !(active.shaderFlags & 0xc0);
-		const source = canJoin ? active.source : SHAPE_ATLAS;
+		const canJoin = active && active.kind === 'slug' && active.source === SHAPE_ATLAS && !active.scissor && !(active.shaderFlags & 0xc0);
+		const source = SHAPE_ATLAS;
 		const flags = canJoin ? active.shaderFlags : 0;
 
 		this.#reserveSlug(4, 6);
@@ -963,7 +997,7 @@ export class WebGPURenderer extends Renderer {
 		I[baseI] = baseV; I[baseI + 1] = baseV + 1; I[baseI + 2] = baseV + 2;
 		I[baseI + 3] = baseV; I[baseI + 4] = baseV + 2; I[baseI + 5] = baseV + 3;
 
-		this.#appendSlug(source, flags, null, 4, 6);
+		this.#appendSlug(source, flags, null, 4, 6, x0, y0, x1, y1);
 		this.#primCount++;
 	}
 
@@ -1069,7 +1103,7 @@ export class WebGPURenderer extends Renderer {
 		I[baseI + 3] = baseV; I[baseI + 4] = baseV + 2; I[baseI + 5] = baseV + 3;
 
 		const flags = (info.meshShaderFlags | (this.slugSupersample ? ShaderFlags.Super : 0)) & 0xff;
-		this.#appendSlug(SHAPE_ATLAS, flags, null, 4, 6);
+		this.#appendSlug(SHAPE_ATLAS, flags, null, 4, 6, sx0, sy0, sx1, sy1);
 		this.#primCount++;
 	}
 
@@ -1158,7 +1192,7 @@ export class WebGPURenderer extends Renderer {
 
 		const scissor = cut ? [cx0, cy0, cx1 - cx0, cy1 - cy0] : null;
 		const flags = (info.meshShaderFlags | (this.slugSupersample ? ShaderFlags.Super : 0)) & 0xff;
-		this.#appendSlug(SHAPE_ATLAS, flags, scissor, 4, 6);
+		this.#appendSlug(SHAPE_ATLAS, flags, scissor, 4, 6, rx0, ry0, rx1, ry1);
 		this.#primCount++;
 	}
 
@@ -1235,12 +1269,16 @@ export class WebGPURenderer extends Renderer {
 			if (b.kind === 'quad') {
 				const from = Math.max(b.first, rec.qStart), to = Math.min(b.first + b.count, rec.qEnd);
 				if (to > from) {
+					let bx0 = Math.max(b.bx0, rec.bx0), by0 = Math.max(b.by0, rec.by0);
+					let bx1 = Math.min(b.bx1, rec.bx1), by1 = Math.min(b.by1, rec.by1);
+					if (bx0 > bx1 || by0 > by1) { bx0 = b.bx0; by0 = b.by0; bx1 = b.bx1; by1 = b.by1; }
 					let seg = segments[segCount];
 					if (seg) {
 						seg.kind = 'quad'; seg.bindGroup = b.bindGroup; seg.variant = b.variant; seg.count = to - from;
 						seg.source = null; seg.scissor = null;
+						seg.bx0 = bx0; seg.by0 = by0; seg.bx1 = bx1; seg.by1 = by1;
 					} else {
-						segments.push({ kind: 'quad', bindGroup: b.bindGroup, variant: b.variant, count: to - from, source: null, shaderFlags: 0, scissor: null, vCount: 0, iCount: 0 });
+						segments.push({ kind: 'quad', bindGroup: b.bindGroup, variant: b.variant, count: to - from, source: null, shaderFlags: 0, scissor: null, vCount: 0, iCount: 0, bx0, by0, bx1, by1 });
 					}
 					segCount++;
 				}
@@ -1248,12 +1286,16 @@ export class WebGPURenderer extends Renderer {
 				const iFrom = Math.max(b.firstI, rec.siStart), iTo = Math.min(b.firstI + b.iCount, rec.siEnd);
 				if (iTo > iFrom) {
 					const vFrom = Math.max(b.firstV, rec.svStart), vTo = Math.min(b.firstV + b.vCount, rec.svEnd);
+					let bx0 = Math.max(b.bx0, rec.bx0), by0 = Math.max(b.by0, rec.by0);
+					let bx1 = Math.min(b.bx1, rec.bx1), by1 = Math.min(b.by1, rec.by1);
+					if (bx0 > bx1 || by0 > by1) { bx0 = b.bx0; by0 = b.by0; bx1 = b.bx1; by1 = b.by1; }
 					let seg = segments[segCount];
 					if (seg) {
 						seg.kind = 'slug'; seg.source = b.source; seg.shaderFlags = b.shaderFlags; seg.scissor = b.scissor;
 						seg.vCount = vTo - vFrom; seg.iCount = iTo - iFrom; seg.bindGroup = null;
+						seg.bx0 = bx0; seg.by0 = by0; seg.bx1 = bx1; seg.by1 = by1;
 					} else {
-						segments.push({ kind: 'slug', bindGroup: null, variant: '', count: 0, source: b.source, shaderFlags: b.shaderFlags, scissor: b.scissor, vCount: vTo - vFrom, iCount: iTo - iFrom });
+						segments.push({ kind: 'slug', bindGroup: null, variant: '', count: 0, source: b.source, shaderFlags: b.shaderFlags, scissor: b.scissor, vCount: vTo - vFrom, iCount: iTo - iFrom, bx0, by0, bx1, by1 });
 					}
 					segCount++;
 				}
@@ -1362,7 +1404,7 @@ export class WebGPURenderer extends Renderer {
 		for (let i = 0; i < segCount; i++) {
 			const seg = segs[i];
 			if (seg.kind === 'quad') {
-				this.#appendQuad(seg.bindGroup, seg.variant, seg.count);
+				this.#appendQuad(seg.bindGroup, seg.variant, seg.count, seg.bx0 + sx, seg.by0 + sy, seg.bx1 + sx, seg.by1 + sy);
 			} else {
 				// Keep LRU polyline textures alive while still referenced by replayed controls.
 				if (seg.source && typeof seg.source === 'object' && 'usedFrame' in seg.source) {
@@ -1371,7 +1413,7 @@ export class WebGPURenderer extends Renderer {
 				const sc = seg.scissor && (sx !== 0 || sy !== 0)
 					? [seg.scissor[0] + sx, seg.scissor[1] + sy, seg.scissor[2], seg.scissor[3]]
 					: seg.scissor;
-				this.#appendSlug(seg.source, seg.shaderFlags, sc, seg.vCount, seg.iCount);
+				this.#appendSlug(seg.source, seg.shaderFlags, sc, seg.vCount, seg.iCount, seg.bx0 + sx, seg.by0 + sy, seg.bx1 + sx, seg.by1 + sy);
 			}
 		}
 
@@ -1407,6 +1449,14 @@ export class WebGPURenderer extends Renderer {
 			rec.dx0 += sx; rec.dx1 += sx; rec.dy0 += sy; rec.dy1 += sy;
 		}
 		rec.bx0 += sx; rec.bx1 += sx; rec.by0 += sy; rec.by1 += sy;
+		if (rec.segCount && (sx !== 0 || sy !== 0)) {
+			const segs = rec.segments;
+			for (let i = 0; i < rec.segCount; i++) {
+				const s = segs[i];
+				s.bx0 += sx; s.bx1 += sx; s.by0 += sy; s.by1 += sy;
+				if (s.scissor) s.scissor = [s.scissor[0] + sx, s.scissor[1] + sy, s.scissor[2], s.scissor[3]];
+			}
+		}
 		for (const child of rec.children) this.#shift(child, dx, dy, sx, sy, false);
 	}
 
@@ -1459,14 +1509,14 @@ export class WebGPURenderer extends Renderer {
 		if (this.#lost || this.#destroyed) return;
 		const device = this.device;
 		const out = this.output ?? {};
-		let view = out.view, width = out.width, height = out.height, format = out.format ?? this.format;
+		let view = out.view, targetTexture = out.texture ?? null, width = out.width, height = out.height, format = out.format ?? this.format;
 		if (!view) {
 			if (!this.context) throw new Error('WebGPURenderer: nothing to draw into. Create it with WebGPURenderer.create(canvasElement), or set renderer.output for the frame.');
-			const texture = this.context.getCurrentTexture();
+			targetTexture = this.context.getCurrentTexture();
 			format = this.format;
-			view = format !== texture.format ? texture.createView({ format }) : texture.createView();
-			width = texture.width;
-			height = texture.height;
+			view = format !== targetTexture.format ? targetTexture.createView({ format }) : targetTexture.createView();
+			width = targetTexture.width;
+			height = targetTexture.height;
 		}
 		const mainLinear = this.#useLinear(format);
 		this.#setView(this.#mainView, width, height, mainLinear);
@@ -1485,12 +1535,13 @@ export class WebGPURenderer extends Renderer {
 			device.queue.writeBuffer(this.#gpuBuffer, 0, this.#cur.f32.buffer, 0, quadBytes);
 		}
 
-		// Queue all OpenSlug batches across offscreen caches and main pass into OpenSlugRenderer.
+		// Plan and queue all OpenSlug batches across offscreen caches and main pass.
 		const slug = this.#slug;
 		slug.beginFrame();
 		const hasSlug = this.#slugICount > 0;
 		const shapeTextures = hasSlug ? this.#shapeCache.ensureTextures(slug) : null;
 		const slugVerts = this.#slugCur.u8, slugIndices = this.#slugCur.idx;
+		const copySrcBit = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0;
 
 		const subOpts = this.#subMeshOpts;
 		const queuePassSlug = (batches, targetW, targetH, mvp) => {
@@ -1498,9 +1549,10 @@ export class WebGPURenderer extends Renderer {
 			subOpts.mvp = mvp;
 			subOpts.viewportWidth = targetW;
 			subOpts.viewportHeight = targetH;
+			let prevWasSlug = false;
 			for (let i = 0; i < batches.length; i++) {
 				const b = batches[i];
-				if (b.kind !== 'slug') continue;
+				if (b.kind !== 'slug') { prevWasSlug = false; continue; }
 				let scissor;
 				if (b.scissor) {
 					const sx0 = Math.max(0, Math.min(targetW, Math.floor(b.scissor[0])));
@@ -1523,9 +1575,74 @@ export class WebGPURenderer extends Renderer {
 					b.iCount,
 					subOpts,
 					b.firstV,
-					false,
+					prevWasSlug,
 				);
+				if (b.slugIdx >= 0) prevWasSlug = true;
 			}
+		};
+
+		let layerPoolIdx = 0;
+		const layerPool = this.#layerPool;
+		const allocLayer = () => {
+			let l = layerPool[layerPoolIdx++];
+			if (!l) {
+				l = { bg: [], text: [], tx0: Infinity, ty0: Infinity, tx1: -Infinity, ty1: -Infinity };
+				layerPool.push(l);
+			} else {
+				l.bg.length = 0;
+				l.text.length = 0;
+				l.tx0 = Infinity; l.ty0 = Infinity; l.tx1 = -Infinity; l.ty1 = -Infinity;
+			}
+			return l;
+		};
+
+		// Partition a pass into minimal painter's-order (bg, text) layers when per-pixel backdrop
+		// blending is active; otherwise keep the flat single-pass batch list untouched.
+		const planPass = (batches, tex, targetLinear, targetW, targetH, mvp) => {
+			let hasWeighted = false;
+			if (this.slugWeight === 'auto' && targetLinear && tex && copySrcBit && (tex.usage & copySrcBit) !== 0) {
+				for (let i = 0; i < batches.length; i++) {
+					const b = batches[i];
+					if (b.kind === 'slug' && (b.shaderFlags & ShaderFlags.Weight)) { hasWeighted = true; break; }
+				}
+			}
+			if (!hasWeighted) {
+				queuePassSlug(batches, targetW, targetH, mvp);
+				return null;
+			}
+			const layers = [];
+			let cur = allocLayer();
+			for (let i = 0; i < batches.length; i++) {
+				const b = batches[i];
+				if (b.kind === 'slug' && (b.shaderFlags & ShaderFlags.Weight)) {
+					cur.text.push(b);
+					if (b.bx0 < cur.tx0) cur.tx0 = b.bx0;
+					if (b.by0 < cur.ty0) cur.ty0 = b.by0;
+					if (b.bx1 > cur.tx1) cur.tx1 = b.bx1;
+					if (b.by1 > cur.ty1) cur.ty1 = b.by1;
+				} else {
+					if (cur.text.length && b.bx1 > cur.tx0 - 1 && b.bx0 < cur.tx1 + 1 && b.by1 > cur.ty0 - 1 && b.by0 < cur.ty1 + 1) {
+						const texts = cur.text;
+						let hit = false;
+						for (let j = 0; j < texts.length; j++) {
+							const t = texts[j];
+							if (b.bx1 > t.bx0 - 1 && b.bx0 < t.bx1 + 1 && b.by1 > t.by0 - 1 && b.by0 < t.by1 + 1) { hit = true; break; }
+						}
+						if (hit) {
+							layers.push(cur);
+							cur = allocLayer();
+						}
+					}
+					cur.bg.push(b);
+				}
+			}
+			if (cur.bg.length || cur.text.length) layers.push(cur);
+			for (let li = 0; li < layers.length; li++) {
+				const layer = layers[li];
+				if (layer.bg.length) queuePassSlug(layer.bg, targetW, targetH, mvp);
+				if (layer.text.length) queuePassSlug(layer.text, targetW, targetH, mvp);
+			}
+			return layers;
 		};
 
 		if (this.#mainMvpW !== width || this.#mainMvpH !== height || !this.#mainMvp) {
@@ -1533,73 +1650,127 @@ export class WebGPURenderer extends Renderer {
 			this.#mainMvpW = width;
 			this.#mainMvpH = height;
 		}
-		for (const target of this.#frameTargets) queuePassSlug(target.batches, target.width, target.height, target.mvp);
-		queuePassSlug(this.#batches, width, height, this.#mainMvp);
+		const targetPlans = this.#frameTargets.length ? new Array(this.#frameTargets.length) : null;
+		for (let i = 0; i < this.#frameTargets.length; i++) {
+			const target = this.#frameTargets[i];
+			targetPlans[i] = planPass(target.batches, target.texture, target.linear, target.width, target.height, target.mvp);
+		}
+		const mainPlan = planPass(this.#batches, targetTexture, mainLinear, width, height, this.#mainMvp);
 		if (hasSlug) slug.flushFrame();
 
 		const encoder = out.encoder ?? device.createCommandEncoder({ label: 'gwen' });
 		const timer = !out.encoder && this.gpuTimer?.device === device ? this.gpuTimer : null;
-		let drawCalls = 0, slugDrawCalls = 0, slugFlagsMask = 0;
+		let drawCalls = 0, slugDrawCalls = 0, slugFlagsMask = 0, backdropCopies = 0;
 		const rrOpts = this.#renderRangeOpts;
 
-		const run = (targetView, clearValue, targetFormat, targetLinear, targetW, targetH, viewBinding, batches) => {
-			const pass = encoder.beginRenderPass({
-				colorAttachments: [{ view: targetView, clearValue: clearValue ?? undefined, loadOp: clearValue ? 'clear' : 'load', storeOp: 'store' }],
-				timestampWrites: timer?.timestampWrites('gui'),
-			});
-			if (batches.length) {
-				rrOpts.format = targetFormat;
-				rrOpts.linearVertexColor = targetLinear;
-				rrOpts.weightMode = this.slugWeight === true ? 'uniform' : 'adaptive';
-				rrOpts.viewportWidth = targetW;
-				rrOpts.viewportHeight = targetH;
-				let mode = null, quadVariant = null;
-				for (let i = 0; i < batches.length; i++) {
-					const b = batches[i];
-					if (b.kind === 'quad') {
-						if (mode !== 'quad') {
-							pass.setBindGroup(0, viewBinding.bindGroup);
-							pass.setVertexBuffer(0, this.#gpuBuffer);
-							mode = 'quad';
-							quadVariant = null;
-						}
-						if (b.variant !== quadVariant) {
-							quadVariant = b.variant;
-							pass.setPipeline(this.#pipeline(quadVariant, targetFormat));
-						}
-						pass.setBindGroup(1, b.bindGroup);
-						pass.draw(4, b.count, 0, b.first);
-						drawCalls++;
-					} else if (b.slugIdx >= 0) {
-						// Coalesce consecutive OpenSlug batches into one renderRange() call.
-						const startIdx = b.slugIdx;
-						let endIdx = startIdx + 1;
-						slugFlagsMask |= b.shaderFlags;
-						while (i + 1 < batches.length && batches[i + 1].kind === 'slug') {
-							const next = batches[i + 1];
-							if (next.slugIdx < 0) { i++; continue; }
-							if (next.slugIdx !== endIdx) break;
-							slugFlagsMask |= next.shaderFlags;
-							endIdx++;
-							i++;
-						}
-						const s = slug.renderRange(pass, startIdx, endIdx, rrOpts);
-						drawCalls += s.drawCalls;
-						slugDrawCalls += s.drawCalls;
-						mode = 'slug';
+		const recordBatches = (pass, list, targetFormat, viewBinding) => {
+			let mode = null, quadVariant = null;
+			for (let i = 0; i < list.length; i++) {
+				const b = list[i];
+				if (b.kind === 'quad') {
+					if (mode !== 'quad') {
+						pass.setBindGroup(0, viewBinding.bindGroup);
+						pass.setVertexBuffer(0, this.#gpuBuffer);
+						mode = 'quad';
+						quadVariant = null;
 					}
+					if (b.variant !== quadVariant) {
+						quadVariant = b.variant;
+						pass.setPipeline(this.#pipeline(quadVariant, targetFormat));
+					}
+					pass.setBindGroup(1, b.bindGroup);
+					pass.draw(4, b.count, 0, b.first);
+					drawCalls++;
+				} else if (b.slugIdx >= 0) {
+					// Coalesce consecutive OpenSlug batches (including re-coalesced spans sharing a slugIdx).
+					const startIdx = b.slugIdx;
+					let endIdx = startIdx + 1;
+					slugFlagsMask |= b.shaderFlags;
+					while (i + 1 < list.length && list[i + 1].kind === 'slug') {
+						const next = list[i + 1];
+						if (next.slugIdx < 0) { i++; continue; }
+						if (next.slugIdx < endIdx) { slugFlagsMask |= next.shaderFlags; i++; continue; }
+						if (next.slugIdx !== endIdx) break;
+						slugFlagsMask |= next.shaderFlags;
+						endIdx++;
+						i++;
+					}
+					const s = slug.renderRange(pass, startIdx, endIdx, rrOpts);
+					drawCalls += s.drawCalls;
+					slugDrawCalls += s.drawCalls;
+					mode = 'slug';
 				}
 			}
-			pass.end();
 		};
 
-		for (const target of this.#frameTargets) {
-			run(target.view, { r: 0, g: 0, b: 0, a: 0 }, target.format, target.linear, target.width, target.height, target.viewBinding, target.batches);
+		const run = (targetView, tex, getBackdrop, clearValue, targetFormat, targetLinear, targetW, targetH, viewBinding, batches, layers) => {
+			rrOpts.format = targetFormat;
+			rrOpts.linearVertexColor = targetLinear;
+			rrOpts.viewportWidth = targetW;
+			rrOpts.viewportHeight = targetH;
+			if (!layers) {
+				const pass = encoder.beginRenderPass({
+					colorAttachments: [{ view: targetView, clearValue: clearValue ?? undefined, loadOp: clearValue ? 'clear' : 'load', storeOp: 'store' }],
+					timestampWrites: timer?.timestampWrites('gui'),
+				});
+				if (batches.length) {
+					rrOpts.weightMode = this.slugWeight === true ? 'uniform' : 'adaptive';
+					rrOpts.backdrop = undefined;
+					recordBatches(pass, batches, targetFormat, viewBinding);
+				}
+				pass.end();
+				return;
+			}
+			let cleared = !clearValue;
+			for (let li = 0; li < layers.length; li++) {
+				const layer = layers[li];
+				if (layer.bg.length || !cleared) {
+					const pass = encoder.beginRenderPass({
+						colorAttachments: [{ view: targetView, clearValue: cleared ? undefined : clearValue, loadOp: cleared ? 'load' : 'clear', storeOp: 'store' }],
+						timestampWrites: timer?.timestampWrites('gui'),
+					});
+					cleared = true;
+					if (layer.bg.length) {
+						rrOpts.weightMode = 'adaptive';
+						rrOpts.backdrop = undefined;
+						recordBatches(pass, layer.bg, targetFormat, viewBinding);
+					}
+					pass.end();
+				}
+				if (layer.text.length) {
+					const rx0 = Math.max(0, Math.floor(layer.tx0 - 2));
+					const ry0 = Math.max(0, Math.floor(layer.ty0 - 2));
+					const rx1 = Math.min(targetW, Math.ceil(layer.tx1 + 2));
+					const ry1 = Math.min(targetH, Math.ceil(layer.ty1 + 2));
+					const backdropView = getBackdrop().copyRegion(encoder, tex, rx0, ry0, rx1 - rx0, ry1 - ry0, targetFormat);
+					backdropCopies++;
+					const pass = encoder.beginRenderPass({
+						colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+						timestampWrites: timer?.timestampWrites('gui'),
+					});
+					rrOpts.weightMode = 'backdrop';
+					rrOpts.backdrop = backdropView;
+					recordBatches(pass, layer.text, targetFormat, viewBinding);
+					pass.end();
+				}
+			}
+			rrOpts.backdrop = undefined;
+		};
+
+		for (let i = 0; i < this.#frameTargets.length; i++) {
+			const target = this.#frameTargets[i];
+			run(
+				target.view, target.texture,
+				() => (target.backdrop ??= new OpenSlugBackdrop(device)),
+				{ r: 0, g: 0, b: 0, a: 0 },
+				target.format, target.linear, target.width, target.height, target.viewBinding, target.batches, targetPlans[i],
+			);
 			target.batches = [];
 		}
 		const rawClear = 'clearColor' in out ? out.clearColor : this.clearColor;
 		const clear = rawClear && mainLinear ? srgbToLinearColor(rawClear) : rawClear;
-		run(view, clear, format, mainLinear, width, height, this.#mainView, this.#batches);
+		run(view, targetTexture, () => this.#backdrop, clear, format, mainLinear, width, height, this.#mainView, this.#batches, mainPlan);
+		for (let i = 0; i < layerPoolIdx; i++) { layerPool[i].bg.length = 0; layerPool[i].text.length = 0; }
 		if (!out.encoder) {
 			timer?.resolve(encoder);
 			device.queue.submit([encoder.finish()]);
@@ -1609,6 +1780,7 @@ export class WebGPURenderer extends Renderer {
 		this.stats.quads = this.#primCount;
 		this.stats.drawCalls = drawCalls;
 		this.stats.passes = this.#frameTargets.length + 1;
+		this.stats.backdropCopies = backdropCopies;
 		this.stats.replayed = this.#replayed;
 		this.stats.bytes = quadBytes + this.#slugVCount * SLUG_VERTEX_STRIDE + this.#slugICount * 4;
 		this.stats.slugVertices = this.#slugVCount;
@@ -1800,7 +1972,7 @@ export class WebGPURenderer extends Renderer {
 
 		const mesh = buildAlbumMesh(album, { x: minX, y: minY });
 		const scissor = cut ? [cx0, cy0, cx1 - cx0, cy1 - cy0] : null;
-		this.#appendSlugMesh(entry, mesh, this.slugSupersample ? ShaderFlags.Super : 0, scissor);
+		this.#appendSlugMesh(entry, mesh, this.slugSupersample ? ShaderFlags.Super : 0, scissor, rx0, ry0, rx1, ry1);
 		this.#primCount++;
 	}
 
@@ -2084,7 +2256,7 @@ export class WebGPURenderer extends Renderer {
 			I[baseI] = baseV; I[baseI + 1] = baseV + 1; I[baseI + 2] = baseV + 2;
 			I[baseI + 3] = baseV; I[baseI + 4] = baseV + 2; I[baseI + 5] = baseV + 3;
 
-			this.#appendSlug(gFace.font, shaderFlags, null, 4, 6);
+			this.#appendSlug(gFace.font, shaderFlags, null, 4, 6, sx0, syTop, sx1, syBot);
 			if (sx0 < this.#bx0) this.#bx0 = sx0;
 			if (syTop < this.#by0) this.#by0 = syTop;
 			if (sx1 > this.#bx1) this.#bx1 = sx1;
@@ -2119,7 +2291,7 @@ export class WebGPURenderer extends Renderer {
 			U[w + 16] = colU32;
 		}
 		for (let k = 0; k < iCount; k++) I[baseI + k] = baseV + tri[k];
-		this.#appendSlug(gFace.font, shaderFlags, null, nVerts, iCount);
+		this.#appendSlug(gFace.font, shaderFlags, null, nVerts, iCount, ox0, oy0, ox1, oy1);
 		if (ox0 < this.#bx0) this.#bx0 = ox0;
 		if (ox1 > this.#bx1) this.#bx1 = ox1;
 		if (oy0 < this.#by0) this.#by0 = oy0;
@@ -2170,13 +2342,13 @@ export class WebGPURenderer extends Renderer {
 			if (b.minX < cx0 || b.minY < cy0 || b.maxX > cx1 || b.maxY > cy1) {
 				this.#noteCut((b.minX < cx0 ? 1 : 0) | (b.minY < cy0 ? 2 : 0) | (b.maxX > cx1 ? 4 : 0) | (b.maxY > cy1 ? 8 : 0), cx0, cy0, cx1, cy1);
 			}
+			const rx0 = Math.max(b.minX, cx0), ry0 = Math.max(b.minY, cy0);
+			const rx1 = Math.min(b.maxX, cx1), ry1 = Math.min(b.maxY, cy1);
 			for (let i = 0; i < laid.batches.length; i++) {
 				const batch = laid.batches[i];
 				const bFace = this.#fonts.wrap(batch.font);
-				this.#appendSlugMesh(batch.font, batch.mesh, this.#textShaderFlags(0, font, bFace), null);
+				this.#appendSlugMesh(batch.font, batch.mesh, this.#textShaderFlags(0, font, bFace), null, rx0, ry0, rx1, ry1);
 			}
-			const rx0 = Math.max(b.minX, cx0), ry0 = Math.max(b.minY, cy0);
-			const rx1 = Math.min(b.maxX, cx1), ry1 = Math.min(b.maxY, cy1);
 			if (rx1 > rx0 && ry1 > ry0) {
 				if (rx0 < this.#bx0) this.#bx0 = rx0;
 				if (ry0 < this.#by0) this.#by0 = ry0;
@@ -2232,7 +2404,7 @@ export class WebGPURenderer extends Renderer {
 				const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
 				const startV = this.#slugVCount, startI = this.#slugICount;
 				let curV = startV, curI = startI, prims = 0;
-				let bx0 = this.#bx0, by0 = this.#by0, bx1 = this.#bx1, by1 = this.#by1;
+				let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
 
 				for (let i = first; i < last; i++) {
 					const gid = gids[i];
@@ -2335,8 +2507,11 @@ export class WebGPURenderer extends Renderer {
 				}
 
 				if (curV > startV) {
-					this.#appendSlug(face.font, runFlags, null, curV - startV, curI - startI);
-					this.#bx0 = bx0; this.#by0 = by0; this.#bx1 = bx1; this.#by1 = by1;
+					this.#appendSlug(face.font, runFlags, null, curV - startV, curI - startI, bx0, by0, bx1, by1);
+					if (bx0 < this.#bx0) this.#bx0 = bx0;
+					if (by0 < this.#by0) this.#by0 = by0;
+					if (bx1 > this.#bx1) this.#bx1 = bx1;
+					if (by1 > this.#by1) this.#by1 = by1;
 					this.#primCount += prims;
 				}
 				return;
@@ -2347,7 +2522,7 @@ export class WebGPURenderer extends Renderer {
 			const F = this.#slugCur.f32, U = this.#slugCur.u32, I = this.#slugCur.idx;
 			const startV = this.#slugVCount, startI = this.#slugICount;
 			let curV = startV, curI = startI, prims = 0, allCut = 0;
-			let bx0 = this.#bx0, by0 = this.#by0, bx1 = this.#bx1, by1 = this.#by1;
+			let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
 
 			for (let i = first; i < last; i++) {
 				const gid = gids[i];
@@ -2505,8 +2680,11 @@ export class WebGPURenderer extends Renderer {
 
 			if (allCut) this.#noteCut(allCut, cx0, cy0, cx1, cy1);
 			if (curV > startV) {
-				this.#appendSlug(face.font, runFlags, null, curV - startV, curI - startI);
-				this.#bx0 = bx0; this.#by0 = by0; this.#bx1 = bx1; this.#by1 = by1;
+				this.#appendSlug(face.font, runFlags, null, curV - startV, curI - startI, bx0, by0, bx1, by1);
+				if (bx0 < this.#bx0) this.#bx0 = bx0;
+				if (by0 < this.#by0) this.#by0 = by0;
+				if (bx1 > this.#bx1) this.#bx1 = bx1;
+				if (by1 > this.#by1) this.#by1 = by1;
 				this.#primCount += prims;
 			}
 			return;
@@ -2621,6 +2799,8 @@ export class WebGPURenderer extends Renderer {
 		for (const page of this.#pages) page.texture.destroy();
 		this.#shapeCache.destroy();
 		this.#fontGpu.clear();
+		this.#backdrop?.destroy();
+		this.#backdrop = null;
 		this.#slug?.destroy();
 		this.#gpuBuffer?.destroy();
 		this.#mainView.buffer.destroy();

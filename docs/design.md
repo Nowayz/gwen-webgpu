@@ -219,19 +219,36 @@ the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
   and `.ttc`). Strings are shaped once in em units (shared across all sizes, UI scales, and
   DPRs) with flat ASCII advance/kerning tables, and unclipped Y-down glyph miter dilation
   normals and triangulations are precomputed once per glyph. Canvases (and `ThreeOverlay`)
-  configure an `-srgb` swapchain view format (`bgra8unorm-srgb` / `rgba8unorm-srgb`) via
-  OpenSlug's `configureSlugCanvas()` so geometric coverage blends in linear light without
-  dark fringes or dark-mode stem erosion; all GWEN text renders with OpenSlug adaptive 4×4
-  supersampling (`ShaderFlags.Super`) and luminance-adaptive optical weight
-  (`ShaderFlags.Weight` with `weightMode: 'adaptive'`), preserving crisp dark-on-light
-  stroke weight while keeping light-on-dark text purely linear.
+  configure an `-srgb` swapchain view format (`bgra8unorm-srgb` / `rgba8unorm-srgb`) with
+  `GPUTextureUsage.COPY_SRC` via OpenSlug's `configureSlugCanvas()` so geometric coverage
+  blends in linear light without dark fringes or dark-mode stem erosion. All GWEN text renders
+  with OpenSlug adaptive 4×4 supersampling (`ShaderFlags.Super`) and per-pixel backdrop-aware
+  perceptual linear blending (`ShaderFlags.Weight` with `weightMode: 'backdrop'` via
+  `fs_main_backdrop` and `OpenSlugBackdrop`). For every glyph fragment, `apply_backdrop_weight`
+  reads the linearized destination pixel $B$ behind the glyph and applies the closed-form
+  lightness-matched coverage adjustment $\tilde{c} = c + c(1 - c)\max(\sqrt{Y_B} - \sqrt{Y_F}, 0) / (\sqrt{Y_B} + \sqrt{Y_F} + \epsilon)$:
+  dark ink on bright or mid-tone surfaces matches perceptual lightness smoothly with bounded
+  slope ($\le 2$ at $c = 0$, eliminating `sqrt(c)` fringe puffing), while light-on-dark and
+  isoluminant pairs stay at exact physical coverage $c$ — even when a single glyph straddles
+  multiple background colours (such as a `ProgressBar` or `ThreeOverlay` 3D scene). When no
+  `COPY_SRC` target texture is supplied, `WebGPURenderer` falls back cleanly to single-pass
+  foreground-luminance `'adaptive'` weighting.
+- **Overlap-safe backdrop layer scheduler** (`src/render/WebGPURenderer.js`).
+  `WebGPURenderer.end()` partitions each linear pass into minimal painter's-order `(bg, text)`
+  layers using tight device-pixel bounding boxes (propagated through replay segments and
+  move-shifts). Non-overlapping background draws move ahead of earlier text batches while
+  preserving exact relative order, so typical UI frames (DataGrid, Console, TweakPanel)
+  coalesce into 2 backdrop region copies of only the tight union bbox of each layer's text
+  (and adjacent compatible OpenSlug batches inside each layer re-coalesce into shared GPU draw
+  calls). A new layer barrier is emitted only when a subsequent background batch overlaps an
+  earlier weighted-text batch (padded 1 px for Slug half-pixel dilation).
 - **Cached vector shape atlas and direct-stroke ribbons** (`src/render/SlugShapes.js`).
   Normalized rounded rectangles, hollow rounded-rect borders, circles/rings, capsules,
   analytical quadratic-Bézier circular arcs, and short UI polylines compile once into a shared
   `SlugTextureAtlasBuilder('rgba32float')`; longer polylines (plots, curve editors) use
   LRU-cached `OpenSlugVectorBuilder` `SLUG_STROKE` ribbons. Flat fills and 1D gradients emit
-  through OpenSlug's `SOLID_QUAD_SENTINEL` fast path and coalesce into any active unscissored
-  OpenSlug batch.
+  through OpenSlug's `SOLID_QUAD_SENTINEL` fast path and coalesce into active unscissored
+  `SHAPE_ATLAS` batches (never joining weighted font batches).
 - **Dual-stream replay.** `WebGPURenderer` double-buffers both the minimal raster quad stream
   (sprites, `drawCache`, `drawShadow`, 4-corner HSV gradient, `drawTextureView`) and the
   interleaved OpenSlug vertex/index stream, shifting both in place on scroll or window drag.
@@ -260,6 +277,29 @@ post-OpenSlug optimization pass):
 | a 14188-character line clipped to 300 px: per draw | 0.01 ms | 0.005 ms | 2.0× less |
 | first use of 1,000 new glyphs: per glyph | 0.7 µs | 1.1 µs | +0.4 ms total (single-shot) |
 |   the same 1,000 at another subpixel offset: per glyph | 0.2 µs | 0.5 µs | +0.3 ms total (single-shot) |
+
+Measured cost of per-pixel backdrop-aware perceptual text blending (`weightMode: 'backdrop'` +
+overlap-safe layer scheduler) against single-pass foreground-only `'adaptive'` weighting on the
+same machine (Windows Edge D3D12 WebGPU, median of three fresh runs):
+
+| Measurement | Single-pass `'adaptive'` | Backdrop-aware `'backdrop'` | Change |
+| --- | ---: | ---: | ---: |
+| grid 1M rows × 6 columns: scroll 1 px a frame | 0.3 ms | 0.4 ms | +0.1 ms (1 clock tick) |
+| grid 1M rows × 6 columns: scroll 3 rows a frame | 0.4 ms | 0.4 ms | same |
+| grid 1M rows × 6 columns: jump a page a frame | 0.6 ms | 0.6 ms | same |
+| grid: hover moves from row to row | 0.3 ms | 0.3 ms | same |
+| grid 1,000 columns: vertical scroll frame | 0.5 ms | 0.6 ms | +0.1 ms (1 clock tick) |
+| grid 1,000 columns: horizontal scroll frame | 0.9 ms | 0.9 ms | same |
+| console, lines of 120 characters: scroll 1 px / 3 lines | 0.6 / 0.6 ms | 0.6 / 0.6 ms | same |
+| console, lines of 2000 characters: scroll 1 px / 3 lines | 1.1 / 1.1 ms | 1.1 / 1.1 ms | same |
+| console, lines of 20000 characters: scroll 1 px / 3 lines | 1.1 / 1.2 ms | 1.1 / 1.1 ms | same |
+| draw a screen of text (60 lines × 120 characters): per glyph | 92.01 ns | 92.01 ns | same |
+| hand 16,500 glyphs to the GPU (end of frame) | 1.7 ms | 1.6 ms | same |
+| a 14188-character line clipped to 300 px: per draw | 0.005 ms | 0.005 ms | same |
+
+Tight-bbox layer partitioning keeps DataGrid, Console, Button, ProgressBar, and TweakPanel at
+2 backdrop region copies per frame (4 on CodeEditor with diagnostic underlines), adding at most
+0.1 ms on the sub-millisecond grid scroll loops and 0.0 ms on Console and text-throughput benchmarks.
 
 Key changes in the post-OpenSlug optimization pass (pixel-identical against all screenshot baselines):
 

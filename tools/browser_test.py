@@ -570,8 +570,40 @@ async def main():
             await ev("setSkin('dark'); app.select('Data Grid')"); await pg.wait_for_timeout(300)
             flat_stats = await ev("renderer.stats")
             check("FlatSkin Data Grid frame renders exclusively through OpenSlug", flat_stats["slugDrawCalls"] > 0 and flat_stats["slugDrawCalls"] == flat_stats["drawCalls"], str(flat_stats))
-            check("WebGPURenderer configures an -srgb view format with adaptive optical weight", await ev("renderer.format.endsWith('-srgb') && renderer.openSlug.linearVertexColor && renderer.openSlug.weightMode === 'adaptive'"), str(await ev("[renderer.format, renderer.openSlug.linearVertexColor, renderer.openSlug.weightMode]")))
-            check("OpenSlug text enables Super sampling and adaptive Weight on linear-srgb targets", (flat_stats["slugShaderFlags"] & 0x03) == 0x03, str(flat_stats))
+            check("WebGPURenderer configures an -srgb view format with backdrop-aware perceptual weight", await ev("renderer.format.endsWith('-srgb') && renderer.openSlug.linearVertexColor && renderer.openSlug.weightMode === 'backdrop'"), str(await ev("[renderer.format, renderer.openSlug.linearVertexColor, renderer.openSlug.weightMode]")))
+            check("OpenSlug text enables Super sampling and backdrop-aware Weight on linear-srgb targets", (flat_stats["slugShaderFlags"] & 0x03) == 0x03 and flat_stats["backdropCopies"] >= 1, str(flat_stats))
+            # Verify overlap-safe layer scheduling: non-overlapping controls coalesce into 1 backdrop copy,
+            # while a floating overlay above text creates a separate backdrop layer in strict painter's order.
+            bd_layers = await ev("""(async () => {
+                const prevSkin = document.getElementById('skin').value;
+                const overlay = new G.Base(canvas); overlay.setBounds(0, 0, 500, 120);
+                const bgA = new G.Base(overlay); bgA.setBounds(10, 10, 180, 32); bgA.render = s => { s.renderer.drawColor = new G.Color(47, 50, 55, 255); s.renderer.drawFilledRect(0, 0, 180, 32); };
+                const tA = new G.Label(bgA); tA.setBounds(8, 6, 160, 20); tA.text = 'Disabled :D'; tA.textColor = new G.Color(95, 99, 107, 255);
+                const bgB = new G.Base(overlay); bgB.setBounds(220, 10, 180, 32); bgB.render = s => { s.renderer.drawColor = new G.Color(255, 255, 255, 255); s.renderer.drawFilledRect(0, 0, 180, 32); };
+                const tB = new G.Label(bgB); tB.setBounds(8, 6, 160, 20); tB.text = 'Amber Warn'; tB.textColor = new G.Color(232, 163, 23, 255);
+                await snap(canvas, renderer);
+                const copiesDisjoint = renderer.stats.backdropCopies;
+                // Add an overlapping floating box directly over tA with its own text on top
+                const flt = new G.Base(overlay); flt.setBounds(20, 14, 140, 28); flt.render = s => { s.renderer.drawColor = new G.Color(240, 240, 240, 255); s.renderer.drawFilledRect(0, 0, 140, 28); };
+                const tFlt = new G.Label(flt); tFlt.setBounds(8, 4, 120, 20); tFlt.text = 'On Top'; tFlt.textColor = new G.Color(20, 20, 20, 255);
+                await snap(canvas, renderer);
+                const copiesOverlap = renderer.stats.backdropCopies;
+                // Compare backdrop vs adaptive on dark-mode Disabled :D (backdrop must NOT bloat light-on-dark gray!)
+                flt.dispose();
+                const urlBd = await snap(canvas, renderer);
+                const d = renderer.device, el = document.getElementById('gui');
+                const fmt = renderer.format.endsWith('-srgb') ? 'rgba8unorm-srgb' : 'rgba8unorm';
+                const tex = d.createTexture({ size: [el.width, el.height], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+                // Omit `texture` from output to force single-pass adaptive fallback
+                renderer.output = { view: tex.createView(), width: el.width, height: el.height, format: fmt, clearColor: { r: 0.17, g: 0.18, b: 0.21, a: 1 } };
+                canvas.redraw(); canvas.doThink(); canvas.renderCanvas();
+                const copiesFallback = renderer.stats.backdropCopies;
+                renderer.output = null; tex.destroy();
+                overlay.dispose();
+                setSkin(prevSkin);
+                return { copiesDisjoint, copiesOverlap, copiesFallback, hasUrl: urlBd.startsWith('data:image/png') };
+            })()""")
+            check("backdrop scheduler splits layers on text overlap and falls back cleanly without COPY_SRC texture", bd_layers["copiesDisjoint"] >= 1 and bd_layers["copiesOverlap"] >= bd_layers["copiesDisjoint"] + 1 and bd_layers["copiesFallback"] == 0 and bd_layers["hasUrl"], str(bd_layers))
             await ev("setSkin('textured'); app.select('Button')"); await pg.wait_for_timeout(200)
 
             # --- a second, independent top-level canvas
@@ -668,7 +700,7 @@ async def three_overlay(p, base):
     check("three.js demo starts", await pg.evaluate("!!globalThis.ready"), str(await pg.evaluate("String(globalThis.startupError)")))
     await pg.wait_for_timeout(500)
     check("GUI and three.js share one GPUDevice", await pg.evaluate("gui.renderer.device === renderer.backend.device"))
-    check("three.js overlay uses an -srgb view for linear-light GUI blending", await pg.evaluate("gui.renderer.format.endsWith('-srgb') && gui.renderer.openSlug.weightMode === 'adaptive'"), str(await pg.evaluate("[gui.renderer.format, gui.renderer.openSlug.weightMode]")))
+    check("three.js overlay uses an -srgb view with backdrop-aware perceptual GUI blending", await pg.evaluate("gui.renderer.format.endsWith('-srgb') && gui.renderer.openSlug.weightMode === 'backdrop' && gui.renderer.stats.backdropCopies >= 1"), str(await pg.evaluate("[gui.renderer.format, gui.renderer.openSlug.weightMode, gui.renderer.stats.backdropCopies]")))
     before = await pg.evaluate("camera.position.toArray()")
     await pg.mouse.move(650, 300); await pg.mouse.down(); await pg.mouse.move(760, 330, steps=6); await pg.mouse.up(); await pg.wait_for_timeout(200)
     check("dragging over the scene reaches OrbitControls", await pg.evaluate("camera.position.toArray()") != before)

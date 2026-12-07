@@ -6,7 +6,7 @@ globalThis.snap = async function snap(canvas = globalThis.canvas, renderer = glo
 	const el = document.getElementById('gui'), d = renderer.device, w = el.width, h = el.height;
 	const fmt = renderer.format?.endsWith('-srgb') ? 'rgba8unorm-srgb' : 'rgba8unorm';
 	const tex = d.createTexture({ size: [w, h], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-	renderer.output = { view: tex.createView(), width: w, height: h, format: fmt, clearColor: { r: 0.17, g: 0.18, b: 0.21, a: 1 } };
+	renderer.output = { view: tex.createView(), texture: tex, width: w, height: h, format: fmt, clearColor: { r: 0.17, g: 0.18, b: 0.21, a: 1 } };
 	// `redraw: false` draws the frame as the page would, reusing what it can of the frame before.
 	if (redraw) canvas.redraw();
 	canvas.doThink();

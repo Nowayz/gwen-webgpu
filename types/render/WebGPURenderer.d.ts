@@ -21,23 +21,24 @@ export declare class WebGPURenderer extends Renderer {
     colorSpace: "auto" | "linear" | "srgb";
     /**
      * OpenSlug optical weight boost (`ShaderFlags.Weight`).
-     * `'auto'` enables luminance-adaptive weighting (`weightMode: 'adaptive'`) on linear-light
-     * targets (full `sqrt(cov)` for dark ink on bright surfaces, pure linear coverage for bright
-     * ink on dark surfaces); `true` forces uniform `sqrt(cov)`; `false` disables it.
+     * `'auto'` enables per-pixel backdrop-aware perceptual linear blending (`weightMode: 'backdrop'`)
+     * on linear-light targets when `COPY_SRC` is available (falling back to single-pass `'adaptive'`
+     * otherwise); `true` forces uniform `sqrt(cov)`; `false` disables it.
      * @type {boolean|'auto'}
      */
     slugWeight: boolean | 'auto';
     /**
-     * OpenSlug adaptive up-to-4×4 supersampling (`ShaderFlags.Super`) for vector shapes.
+     * OpenSlug adaptive up-to-4Ã—4 supersampling (`ShaderFlags.Super`) for vector shapes.
      * GWEN text always enables `ShaderFlags.Super`.
      */
     slugSupersample: boolean;
     /**
      * Where the next frame goes. Leave null to draw to `context`. To composite
      * the GUI over your own frame set
-     * `{ view, width, height, format?, encoder?, clearColor? }`: with an
+     * `{ view, texture?, width, height, format?, encoder?, clearColor? }`: with an
      * `encoder` the passes are recorded into it and not submitted; with
-     * `clearColor: null` the existing contents are kept.
+     * `clearColor: null` the existing contents are kept; pass `texture` (with
+     * `GPUTextureUsage.COPY_SRC`) for per-pixel backdrop-aware text blending.
      */
     output: any;
     /** Background used when the renderer clears its own context. */
@@ -54,6 +55,7 @@ export declare class WebGPURenderer extends Renderer {
         quads: number;
         drawCalls: number;
         passes: number;
+        backdropCopies: number;
         replayed: number;
         bytes: number;
         gpuMs: number;
