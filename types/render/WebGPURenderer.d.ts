@@ -20,8 +20,10 @@ export declare class WebGPURenderer extends Renderer {
      */
     colorSpace: "auto" | "linear" | "srgb";
     /**
-     * OpenSlug optical weight boost (`ShaderFlags.Weight`, `coverage = sqrt(coverage)`).
-     * `'auto'` enables it on linear-light targets; set `true` or `false` to override.
+     * OpenSlug optical weight boost (`ShaderFlags.Weight`).
+     * `'auto'` enables luminance-adaptive weighting (`weightMode: 'adaptive'`) on linear-light
+     * targets (full `sqrt(cov)` for dark ink on bright surfaces, pure linear coverage for bright
+     * ink on dark surfaces); `true` forces uniform `sqrt(cov)`; `false` disables it.
      * @type {boolean|'auto'}
      */
     slugWeight: boolean | 'auto';
@@ -156,7 +158,7 @@ export declare class WebGPURenderer extends Renderer {
     /** @internal */
     _textureBindGroup(view: any): GPUBindGroup;
     /** @internal A uniform buffer + bind group describing one viewport. */
-    _viewBinding(width: any, height: any): {
+    _viewBinding(width: any, height: any, linear?: boolean): {
         buffer: GPUBuffer;
         bindGroup: GPUBindGroup;
         width: number;

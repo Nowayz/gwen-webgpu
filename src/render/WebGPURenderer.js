@@ -4,8 +4,10 @@ import {
 	SLUG_VERTEX_WORDS,
 	ShaderFlags,
 	buildAlbumMesh,
+	configureSlugCanvas,
 	layoutText,
 	mat4Ortho,
+	srgbToLinearColor,
 } from 'openslug';
 import { Colors, Point } from '../core/types.js';
 import { State } from '../core/State.js';
@@ -44,10 +46,11 @@ import { caretOffsets } from './Bidi.js';
 
 const W = 24; // 32-bit words per non-Slug quad instance
 const INSTANCE_BYTES = W * 4;
-const KIND_TEX = 0, KIND_SHADOW = 1;
+const KIND_TEX = 0, KIND_SHADOW = 1, KIND_LINEAR_TEX = 2;
 const ATLAS_SIZE = 2048;
 const ATLAS_MAX_ITEM = 1024;
 const CACHE_FORMAT = 'rgba8unorm';
+const CACHE_FORMAT_SRGB = 'rgba8unorm-srgb';
 const MAIN = 'main';
 const SHAPE_ATLAS = Symbol('shapeAtlas');
 
@@ -107,6 +110,14 @@ fn roundBox(p : vec2f, half : vec2f, r : f32) -> f32 {
 	let s = textureSample(tex, smp, clamp(in.uv, in.a.xy, in.a.zw));
 	if (in.kind == 0u) {
 		return finish(vec4f(s.rgb * c.rgb, s.a) * c.a);
+	}
+	if (in.kind == 2u) {
+		// Pre-linearized render target (rgba8unorm-srgb CacheTarget): sample is already linear premultiplied.
+		if (s.a <= 0.0) { return vec4f(0.0); }
+		if (view.linearOut < 0.5) {
+			return vec4f(toSrgb(s.rgb / s.a) * c.rgb * s.a, s.a) * c.a;
+		}
+		return vec4f(s.rgb * toLinear(c.rgb), s.a) * c.a;
 	}
 	// Soft blurred drop shadow (KIND_SHADOW).
 	let d = roundBox(in.uv - in.a.xy, in.a.zw, in.b.x);
@@ -226,20 +237,22 @@ class Region {
 
 /** An offscreen target holding the cached rendering of one control. */
 class CacheTarget {
-	constructor(renderer, width, height) {
+	constructor(renderer, width, height, linear = false) {
 		this.width = width;
 		this.height = height;
+		this.linear = linear;
+		this.format = linear ? CACHE_FORMAT_SRGB : CACHE_FORMAT;
 		this.stamp = 0;
 		this.texture = renderer.device.createTexture({
 			label: 'gwen-cache',
 			size: [width, height],
-			format: CACHE_FORMAT,
+			format: this.format,
 			usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
 		});
 		this.view = this.texture.createView();
 		this.bindGroup = renderer._textureBindGroup(this.view);
 		this.u0 = 0; this.v0 = 0; this.u1 = 1; this.v1 = 1;
-		this.viewBinding = renderer._viewBinding(width, height);
+		this.viewBinding = renderer._viewBinding(width, height, linear);
 		this.mvp = mat4Ortho(0, width, height, 0);
 		this.batches = [];
 	}
@@ -327,18 +340,22 @@ export class WebGPURenderer extends Renderer {
 			device = await WebGPURenderer.requestDevice(options);
 			owns = true;
 		}
-		const format = navigator.gpu.getPreferredCanvasFormat();
 		const context = element.getContext('webgpu');
 		const alphaMode = options.alphaMode ?? 'premultiplied';
-		context.configure({ device, format, alphaMode });
+		const configured = configureSlugCanvas(context, device, {
+			preferSRGB: options.colorSpace !== 'srgb',
+			alphaMode,
+		});
 		const renderer = new WebGPURenderer(device, {
 			context,
-			format,
+			format: configured.format,
 			colorSpace: options.colorSpace,
 			slugWeight: options.slugWeight,
 			slugSupersample: options.slugSupersample,
 		});
-		renderer.#contextConfig = { format, alphaMode };
+		renderer.#contextConfig = configured.viewFormats.length
+			? { format: configured.baseFormat, viewFormats: configured.viewFormats, alphaMode }
+			: { format: configured.baseFormat, alphaMode };
 		if (owns) renderer.#deviceOptions = { powerPreference: options.powerPreference };
 		if (options.defaultFonts !== false) await renderer.loadDefaultFonts(options.fontBaseUrl);
 		if (options.fonts) {
@@ -387,8 +404,10 @@ export class WebGPURenderer extends Renderer {
 		 */
 		this.colorSpace = colorSpace ?? 'auto';
 		/**
-		 * OpenSlug optical weight boost (`ShaderFlags.Weight`, `coverage = sqrt(coverage)`).
-		 * `'auto'` enables it on linear-light targets; set `true` or `false` to override.
+		 * OpenSlug optical weight boost (`ShaderFlags.Weight`).
+		 * `'auto'` enables luminance-adaptive weighting (`weightMode: 'adaptive'`) on linear-light
+		 * targets (full `sqrt(cov)` for dark ink on bright surfaces, pure linear coverage for bright
+		 * ink on dark surfaces); `true` forces uniform `sqrt(cov)`; `false` disables it.
 		 * @type {boolean|'auto'}
 		 */
 		this.slugWeight = slugWeight;
@@ -451,7 +470,7 @@ export class WebGPURenderer extends Renderer {
 	/** @type {Parameters<OpenSlugRenderer['drawSubMesh']>[7]} */
 	#subMeshOpts = { mvp: undefined, viewportWidth: 0, viewportHeight: 0, shaderFlags: 0, scissorRect: undefined };
 	/** @type {import('openslug').RenderPassOptions} */
-	#renderRangeOpts = { format: 'bgra8unorm', linearVertexColor: false, viewportWidth: 0, viewportHeight: 0 };
+	#renderRangeOpts = { format: 'bgra8unorm', linearVertexColor: false, weightMode: 'adaptive', viewportWidth: 0, viewportHeight: 0 };
 	#sx0 = 0;
 	#sy0 = 0;
 	#sx1 = 0;
@@ -469,6 +488,7 @@ export class WebGPURenderer extends Renderer {
 		this.#slug = new OpenSlugRenderer(this.device, {
 			format: this.format,
 			linearVertexColor: this.#useLinear(this.format),
+			weightMode: this.slugWeight === true ? 'uniform' : 'adaptive',
 		});
 		this.#watchDevice(this.device);
 	}
@@ -668,11 +688,11 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	/** @internal A uniform buffer + bind group describing one viewport. */
-	_viewBinding(width, height) {
+	_viewBinding(width, height, linear = false) {
 		const buffer = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 		const bindGroup = this.device.createBindGroup({ layout: this.#viewLayout, entries: [{ binding: 0, resource: { buffer } }] });
 		const binding = { buffer, bindGroup, width: 0, height: 0, linear: -1 };
-		this.#setView(binding, width, height, false);
+		this.#setView(binding, width, height, linear);
 		return binding;
 	}
 
@@ -1153,10 +1173,10 @@ export class WebGPURenderer extends Renderer {
 	}
 
 	/** A textured (or 4-corner bilinear gradient, via the white texel) quad in logical coordinates. */
-	#quad(region, x, y, w, h, u0, v0, u1, v1, c00, c10, c01, c11, clamp = null) {
+	#quad(region, x, y, w, h, u0, v0, u1, v1, c00, c10, c01, c11, clamp = null, kind = KIND_TEX) {
 		this.#snap(x, y, w, h);
-		if (clamp) this.#emitQuad(region.bindGroup, MAIN, this.#sx0, this.#sy0, this.#sx1, this.#sy1, u0, v0, u1, v1, c00, c10, c01, c11, clamp[0], clamp[1], clamp[2], clamp[3]);
-		else this.#emitQuad(region.bindGroup, MAIN, this.#sx0, this.#sy0, this.#sx1, this.#sy1, u0, v0, u1, v1, c00, c10, c01, c11);
+		if (clamp) this.#emitQuad(region.bindGroup, MAIN, this.#sx0, this.#sy0, this.#sx1, this.#sy1, u0, v0, u1, v1, c00, c10, c01, c11, clamp[0], clamp[1], clamp[2], clamp[3], 0, 0, 0, kind);
+		else this.#emitQuad(region.bindGroup, MAIN, this.#sx0, this.#sy0, this.#sx1, this.#sy1, u0, v0, u1, v1, c00, c10, c01, c11, 0, 0, 1, 1, 0, 0, 0, kind);
 	}
 
 	// ------------------------------------------------------------------------------------------
@@ -1443,10 +1463,10 @@ export class WebGPURenderer extends Renderer {
 		if (!view) {
 			if (!this.context) throw new Error('WebGPURenderer: nothing to draw into. Create it with WebGPURenderer.create(canvasElement), or set renderer.output for the frame.');
 			const texture = this.context.getCurrentTexture();
-			view = texture.createView();
+			format = this.format;
+			view = format !== texture.format ? texture.createView({ format }) : texture.createView();
 			width = texture.width;
 			height = texture.height;
-			format = texture.format;
 		}
 		const mainLinear = this.#useLinear(format);
 		this.#setView(this.#mainView, width, height, mainLinear);
@@ -1530,6 +1550,7 @@ export class WebGPURenderer extends Renderer {
 			if (batches.length) {
 				rrOpts.format = targetFormat;
 				rrOpts.linearVertexColor = targetLinear;
+				rrOpts.weightMode = this.slugWeight === true ? 'uniform' : 'adaptive';
 				rrOpts.viewportWidth = targetW;
 				rrOpts.viewportHeight = targetH;
 				let mode = null, quadVariant = null;
@@ -1573,10 +1594,11 @@ export class WebGPURenderer extends Renderer {
 		};
 
 		for (const target of this.#frameTargets) {
-			run(target.view, { r: 0, g: 0, b: 0, a: 0 }, CACHE_FORMAT, false, target.width, target.height, target.viewBinding, target.batches);
+			run(target.view, { r: 0, g: 0, b: 0, a: 0 }, target.format, target.linear, target.width, target.height, target.viewBinding, target.batches);
 			target.batches = [];
 		}
-		const clear = 'clearColor' in out ? out.clearColor : this.clearColor;
+		const rawClear = 'clearColor' in out ? out.clearColor : this.clearColor;
+		const clear = rawClear && mainLinear ? srgbToLinearColor(rawClear) : rawClear;
 		run(view, clear, format, mainLinear, width, height, this.#mainView, this.#batches);
 		if (!out.encoder) {
 			timer?.resolve(encoder);
@@ -1935,11 +1957,15 @@ export class WebGPURenderer extends Renderer {
 		return slugFace;
 	}
 
+	#activeTargetFormat() {
+		return this.#targetStack.length ? this.#targetStack.at(-1).target.format : (this.output?.format ?? this.format);
+	}
+
 	#textShaderFlags(baseFlags, font, face) {
 		// GWEN text always uses OpenSlug adaptive supersampling (ShaderFlags.Super).
 		let flags = baseFlags | ShaderFlags.Super;
 		const wantWeight = this.slugWeight === true
-			|| (this.slugWeight === 'auto' && this.#useLinear(this.output?.format ?? this.format))
+			|| (this.slugWeight === 'auto' && this.#useLinear(this.#activeTargetFormat()))
 			|| (font.bold && (face.font.metrics.weightClass ?? 400) < 600);
 		if (wantWeight) flags |= ShaderFlags.Weight;
 		return flags & 0xff;
@@ -2187,7 +2213,7 @@ export class WebGPURenderer extends Renderer {
 		const invNegS = -invS;
 		const colU32 = c >>> 0;
 		const baseLinearWeight = this.slugWeight === true
-			|| (this.slugWeight === 'auto' && this.#useLinear(this.output?.format ?? this.format));
+			|| (this.slugWeight === 'auto' && this.#useLinear(this.#activeTargetFormat()));
 		const primaryFlags = (ShaderFlags.Super | ((baseLinearWeight || (font.bold && (face.font.metrics.weightClass ?? 400) < 600)) ? ShaderFlags.Weight : 0));
 
 		// Fast coalesced single-face run path: reserves once, writes straight to `#slugCur`,
@@ -2526,16 +2552,18 @@ export class WebGPURenderer extends Renderer {
 		const target = this.#caches.get(control);
 		if (!target) return false;
 		const f = this.scale * this.pixelRatio;
-		return control._paintStamp <= target.stamp && State.forced <= target.stamp && target.width === Math.max(1, Math.ceil(control.width * f)) && target.height === Math.max(1, Math.ceil(control.height * f));
+		const linear = this.#useLinear(this.output?.format ?? this.format);
+		return target.linear === linear && control._paintStamp <= target.stamp && State.forced <= target.stamp && target.width === Math.max(1, Math.ceil(control.width * f)) && target.height === Math.max(1, Math.ceil(control.height * f));
 	}
 
 	beginCache(control) {
 		const f = this.scale * this.pixelRatio;
 		const w = Math.max(1, Math.ceil(control.width * f)), h = Math.max(1, Math.ceil(control.height * f));
+		const linear = this.#useLinear(this.output?.format ?? this.format);
 		let target = this.#caches.get(control);
-		if (!target || target.width !== w || target.height !== h) {
+		if (!target || target.width !== w || target.height !== h || target.linear !== linear) {
 			target?.destroy();
-			target = new CacheTarget(this, w, h);
+			target = new CacheTarget(this, w, h, linear);
 			this.#caches.set(control, target);
 		}
 		target.stamp = State.paintStamp;
@@ -2565,7 +2593,7 @@ export class WebGPURenderer extends Renderer {
 		const target = this.#caches.get(control);
 		if (!target) return;
 		const white = Colors.White.rgba;
-		this.#quad(target, 0, 0, control.width, control.height, 0, 0, 1, 1, white, white, white, white);
+		this.#quad(target, 0, 0, control.width, control.height, 0, 0, 1, 1, white, white, white, white, null, target.linear ? KIND_LINEAR_TEX : KIND_TEX);
 	}
 
 	releaseCache(control) {

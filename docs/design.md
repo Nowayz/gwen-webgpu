@@ -218,8 +218,13 @@ the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
   and decoded into GPU curve/band textures on load (also accepting `.slug`, `.ttf`, `.otf`,
   and `.ttc`). Strings are shaped once in em units (shared across all sizes, UI scales, and
   DPRs) with flat ASCII advance/kerning tables, and unclipped Y-down glyph miter dilation
-  normals and triangulations are precomputed once per glyph. All GWEN text renders with
-  OpenSlug adaptive 4×4 supersampling (`ShaderFlags.Super`).
+  normals and triangulations are precomputed once per glyph. Canvases (and `ThreeOverlay`)
+  configure an `-srgb` swapchain view format (`bgra8unorm-srgb` / `rgba8unorm-srgb`) via
+  OpenSlug's `configureSlugCanvas()` so geometric coverage blends in linear light without
+  dark fringes or dark-mode stem erosion; all GWEN text renders with OpenSlug adaptive 4×4
+  supersampling (`ShaderFlags.Super`) and luminance-adaptive optical weight
+  (`ShaderFlags.Weight` with `weightMode: 'adaptive'`), preserving crisp dark-on-light
+  stroke weight while keeping light-on-dark text purely linear.
 - **Cached vector shape atlas and direct-stroke ribbons** (`src/render/SlugShapes.js`).
   Normalized rounded rectangles, hollow rounded-rect borders, circles/rings, capsules,
   analytical quadratic-Bézier circular arcs, and short UI polylines compile once into a shared

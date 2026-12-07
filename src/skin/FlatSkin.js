@@ -126,7 +126,9 @@ export class FlatSkin extends Skin {
 		this._focusRing = this.#soft(P.accent, 0.3);
 		this._kbdHighlight = this.#soft(P.accent, 0.8);
 		this._menuHover = this.#soft(P.accent, 0.16);
-		this._rowSelDim = this.#soft(P.accent, 0.55);
+		// Opaque mix with the input surface so unfocused selections keep crisp white-text contrast
+		// under linear-light (-srgb) blending across both light and dark themes.
+		this._rowSelDim = P.accent.lerp(P.input, 0.35);
 		this._rowHover = this.#soft(P.accent, 0.12);
 		this._rowAlt = this.#soft(P.text, 0.025);
 	}

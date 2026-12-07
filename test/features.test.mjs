@@ -3205,3 +3205,29 @@ test('bidirectional text: levels, visual order and where carets stand', async ()
 	assert.ok(pieces.includes('بـ') && pieces.includes('ببـ') && pieces.includes('ـ'), 'beh before beh and before alef: measured joined, with a tatweel that is taken off again');
 	assert.deepEqual([...caretOffsets('بباب', measure)], [40, 30, 20, 10, 0]);
 });
+
+test('linear-light sRGB blending: FlatSkin unfocused selection stays opaque with contrast and OpenSlug sRGB helpers work', async () => {
+	const { configureSlugCanvas, resolveSRGBFormat, srgbToLinearColor } = await import('openslug');
+	assert.equal(resolveSRGBFormat('bgra8unorm'), 'bgra8unorm-srgb');
+	assert.equal(resolveSRGBFormat('rgba8unorm'), 'rgba8unorm-srgb');
+	const lin = srgbToLinearColor({ r: 0.5, g: 0.5, b: 0.5, a: 1 });
+	assert.ok(lin.r > 0.21 && lin.r < 0.22 && lin.a === 1);
+	const calls = [];
+	const cfg = configureSlugCanvas({ configure: c => calls.push(c) }, /** @type {any} */ ({}), { format: 'bgra8unorm', alphaMode: 'premultiplied' });
+	assert.equal(cfg.format, 'bgra8unorm-srgb');
+	assert.deepEqual(cfg.viewFormats, ['bgra8unorm-srgb']);
+
+	// FlatSkin unfocused selection colour is opaque so it never washes out over white under linear-light blending.
+	const relLum = c => {
+		const ch = v => { const u = v / 255; return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4; };
+		return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+	};
+	for (const theme of ['light', 'dark', 'studioLight']) {
+		const s = new G.FlatSkin(new G.NullRenderer(), theme);
+		assert.equal(s._rowSelDim.a, 255, `${theme} _rowSelDim is opaque`);
+		assert.notEqual(s._rowSelDim.rgba, s.palette.accent.rgba, `${theme} _rowSelDim differs from focused accent`);
+		const l1 = relLum(s.palette.accentText), l2 = relLum(s._rowSelDim);
+		const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+		assert.ok(ratio > 2.3, `${theme} unfocused selection keeps readable contrast (${ratio.toFixed(2)})`);
+	}
+});

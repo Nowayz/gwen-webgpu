@@ -570,7 +570,8 @@ async def main():
             await ev("setSkin('dark'); app.select('Data Grid')"); await pg.wait_for_timeout(300)
             flat_stats = await ev("renderer.stats")
             check("FlatSkin Data Grid frame renders exclusively through OpenSlug", flat_stats["slugDrawCalls"] > 0 and flat_stats["slugDrawCalls"] == flat_stats["drawCalls"], str(flat_stats))
-            check("OpenSlug text enables Super sampling", (flat_stats["slugShaderFlags"] & 0x02) == 0x02 and (flat_stats["slugShaderFlags"] & 0x01) == 0, str(flat_stats))
+            check("WebGPURenderer configures an -srgb view format with adaptive optical weight", await ev("renderer.format.endsWith('-srgb') && renderer.openSlug.linearVertexColor && renderer.openSlug.weightMode === 'adaptive'"), str(await ev("[renderer.format, renderer.openSlug.linearVertexColor, renderer.openSlug.weightMode]")))
+            check("OpenSlug text enables Super sampling and adaptive Weight on linear-srgb targets", (flat_stats["slugShaderFlags"] & 0x03) == 0x03, str(flat_stats))
             await ev("setSkin('textured'); app.select('Button')"); await pg.wait_for_timeout(200)
 
             # --- a second, independent top-level canvas
@@ -667,6 +668,7 @@ async def three_overlay(p, base):
     check("three.js demo starts", await pg.evaluate("!!globalThis.ready"), str(await pg.evaluate("String(globalThis.startupError)")))
     await pg.wait_for_timeout(500)
     check("GUI and three.js share one GPUDevice", await pg.evaluate("gui.renderer.device === renderer.backend.device"))
+    check("three.js overlay uses an -srgb view for linear-light GUI blending", await pg.evaluate("gui.renderer.format.endsWith('-srgb') && gui.renderer.openSlug.weightMode === 'adaptive'"), str(await pg.evaluate("[gui.renderer.format, gui.renderer.openSlug.weightMode]")))
     before = await pg.evaluate("camera.position.toArray()")
     await pg.mouse.move(650, 300); await pg.mouse.down(); await pg.mouse.move(760, 330, steps=6); await pg.mouse.up(); await pg.wait_for_timeout(200)
     check("dragging over the scene reaches OrbitControls", await pg.evaluate("camera.position.toArray()") != before)

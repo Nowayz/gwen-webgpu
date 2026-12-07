@@ -143,12 +143,21 @@ OpenSlug batches.
   marks, RTL BiDi, Arabic joining) use OpenSlug's `layoutText` pipeline. All
   GWEN text always renders with OpenSlug adaptive 4×4 supersampling
   (`ShaderFlags.Super`), and `renderer.slugWeight` (`'auto' | boolean`)
-  controls OpenSlug's optional optical weight boost (`ShaderFlags.Weight`).
+  controls OpenSlug's optical weight boost (`ShaderFlags.Weight`) — `'auto'`
+  uses OpenSlug's luminance-adaptive weighting (`weightMode: 'adaptive'`) on
+  linear-light `*-srgb` targets so dark ink on bright surfaces keeps crisp
+  weight while bright ink on dark surfaces blends purely linearly without
+  bloating.
 - **Opacity.** `control.opacity`, `fadeIn()` and `fadeOut()` apply to whole subtrees.
 - **Sprites** of textured skins are sampled half a texel inside their slice,
   so fractional scales never bleed in neighbouring sprites.
-- **Colour space.** `renderer.colorSpace` is `'auto'` (linear for `*-srgb`
-  targets), `'srgb'` or `'linear'`, for sRGB, float and HDR targets.
+- **Colour space.** `WebGPURenderer.create()` (and `ThreeOverlay.create()`)
+  configure an `-srgb` swapchain view format (`bgra8unorm-srgb` /
+  `rgba8unorm-srgb`) by default so OpenSlug coverage and antialiased shapes
+  blend in physically linear light against dark and coloured backgrounds.
+  `renderer.colorSpace` is `'auto'` (linear for `*-srgb` targets), `'srgb'`
+  (opts out of `-srgb` view formats) or `'linear'`, for sRGB, float and HDR
+  targets.
 - **Device loss.** A device the renderer created is replaced and every resource
   (including OpenSlug font and shape GPU textures) is rebuilt; for a shared
   device, call `setDevice()`.
@@ -304,12 +313,12 @@ white, meant for text on that skin's dark panels.)
 
 ## Development
 
-- `npm test` – 134 headless tests (layout, input, text, Bidi caret placement, grayscale skin, OpenSlug font/shape caches, sorting/filter fast paths, every control family, the new features) against the null renderer.
+- `npm test` – 135 headless tests (layout, input, text, Bidi caret placement, grayscale skin, linear-sRGB blending helpers, OpenSlug font/shape caches, sorting/filter fast paths, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
 - `npm run test:browser` – drives both demos in headless Chrome/Edge through real WebGPU with real mouse and
-  keyboard events (159 checks: interaction, replay correctness also while scrolling and dragging, OpenSlug rendering, RTL carets, grayscale skin contrast, the large-data controls, device loss,
+  keyboard events (161 checks: interaction, replay correctness also while scrolling and dragging, OpenSlug linear-sRGB rendering, RTL carets, grayscale skin contrast, the large-data controls, device loss,
   fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome/Edge that nothing is cut off (see "When there is not enough room").
 - `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames

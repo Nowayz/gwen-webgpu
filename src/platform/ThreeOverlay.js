@@ -1,3 +1,4 @@
+import { resolveSRGBFormat } from 'openslug';
 import { Canvas } from '../controls/Canvas.js';
 import { WebGPURenderer } from '../render/WebGPURenderer.js';
 import { loadSlugFontSource } from '../render/SlugFonts.js';
@@ -43,7 +44,22 @@ export class ThreeOverlay {
 		if (!threeRenderer.backend?.device && threeRenderer.init) await threeRenderer.init();
 		const backend = threeRenderer.backend, device = backend?.device;
 		if (!device) throw new Error('ThreeOverlay needs a three.js WebGPURenderer running on WebGPU (not its WebGL fallback).');
-		const format = backend.utils?.getPreferredCanvasFormat?.() ?? navigator.gpu.getPreferredCanvasFormat();
+		const baseFormat = backend.utils?.getPreferredCanvasFormat?.() ?? navigator.gpu.getPreferredCanvasFormat();
+		let format = baseFormat;
+		const srgbFormat = resolveSRGBFormat(baseFormat);
+		const ctx = backend.context;
+		if (ctx && srgbFormat !== baseFormat) {
+			const prev = ctx.getConfiguration?.();
+			if (prev) {
+				try {
+					const viewFormats = prev.viewFormats ? [...new Set([...prev.viewFormats, srgbFormat])] : [srgbFormat];
+					ctx.configure({ ...prev, device, format: prev.format ?? baseFormat, viewFormats });
+					format = srgbFormat;
+				} catch {
+					format = baseFormat;
+				}
+			}
+		}
 		const renderer = new WebGPURenderer(device, { format, slugWeight, slugSupersample });
 		if (defaultFonts !== false) await renderer.loadDefaultFonts(fontBaseUrl);
 		if (fonts) {
@@ -93,7 +109,9 @@ export class ThreeOverlay {
 		canvas.doThink();
 		if (this.renderer.deviceLost) return;
 		const texture = context.getCurrentTexture();
-		this.renderer.output = { view: texture.createView(), width: texture.width, height: texture.height, format: texture.format, clearColor: null };
+		const format = this.renderer.format;
+		const view = format !== texture.format ? texture.createView({ format }) : texture.createView();
+		this.renderer.output = { view, width: texture.width, height: texture.height, format, clearColor: null };
 		try {
 			canvas.renderCanvas();
 		} finally {
