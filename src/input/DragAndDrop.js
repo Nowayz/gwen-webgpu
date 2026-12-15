@@ -60,6 +60,20 @@ export const DragAndDrop = {
 		return false;
 	},
 
+	/** Aborts an in-flight or pending drag without completing a drop (e.g. blur, pointercancel, touch pan). */
+	cancel() {
+		this._lastPressed = null;
+		const pkg = this.currentPackage, source = this.sourceControl, target = this.hoveredControl;
+		this.currentPackage = null;
+		this.sourceControl = null;
+		this.hoveredControl = null;
+		if (target && pkg) target.dropHoverLeave(pkg);
+		if (source && pkg) {
+			source.dragEnd(false, this._mouseX, this._mouseY);
+			source.redraw();
+		}
+	},
+
 	_drop(x, y) {
 		const pkg = this.currentPackage, source = this.sourceControl, target = this.hoveredControl;
 		let success = false;
@@ -80,16 +94,16 @@ export const DragAndDrop = {
 		if (Math.abs(x - this._pressX) + Math.abs(y - this._pressY) < DRAG_THRESHOLD) return false;
 		this._lastPressed = null;
 		const pkg = pressed.dragGetPackage(this._pressX, this._pressY);
-		if (!pkg) return false;
+		if (!pkg || !pressed.dragShouldStart()) return false;
 		this.currentPackage = pkg;
 		this.sourceControl = pressed;
-		State.mouseFocus = null;
-		pkg.drawControl = null;
-		if (!pressed.dragShouldStart()) {
-			this.sourceControl = null;
-			this.currentPackage = null;
-			return false;
+		const captor = State.mouseFocus;
+		if (captor) {
+			State.mouseFocus = null;
+			captor.onCaptureLost();
+			captor.redraw();
 		}
+		pkg.drawControl = null;
 		// A control may redirect the drag to another source (see TabTitleBar).
 		this.sourceControl.dragStart(pkg, this._pressX, this._pressY);
 		return true;
@@ -110,7 +124,16 @@ export const DragAndDrop = {
 	onMouseMoved(hovered, x, y) {
 		this._mouseX = x;
 		this._mouseY = y;
-		if (!this.currentPackage && !this._shouldStartDragging(x, y)) return;
+		if (!this.currentPackage) {
+			if (!this._shouldStartDragging(x, y)) return;
+			// Capture just cleared and the source may have hidden itself: hit-test again so the
+			// first drag frame targets what is under the pointer rather than the stale source.
+			const canvas = this.sourceControl?.canvas;
+			if (canvas) {
+				hovered = canvas.getControlAt(x, y);
+				if (hovered === canvas) hovered = null;
+			}
+		}
 		// The dragged control follows the pointer (it may be hidden where it came from, and is
 		// drawn by the canvas, not by its parent).
 		this.currentPackage.drawControl?.redraw();

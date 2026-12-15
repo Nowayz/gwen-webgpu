@@ -115,10 +115,16 @@ export class SplitterVertical extends Base {
 		this.setScaling(false, 100);
 	}
 
-	/** Parents `a` and `b` to the first and second panel. */
+	/** Parents `a` and `b` to the first and second panel (defaulting undocked panels to `Pos.Fill`). */
 	setPanels(a, b) {
-		a?.setParent(this._panels[0]);
-		b?.setParent(this._panels[1]);
+		if (a) {
+			a.setParent(this._panels[0]);
+			if (a.dock === Pos.None) a.dock = Pos.Fill;
+		}
+		if (b) {
+			b.setParent(this._panels[1]);
+			if (b.dock === Pos.None) b.dock = Pos.Fill;
+		}
 	}
 	getPanel(i) { return this._panels[i]; }
 

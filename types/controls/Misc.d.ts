@@ -21,6 +21,8 @@ export declare class GroupBox extends Label {
     innerMargin: number;
     _innerPanel: Base;
     constructor(parent: any, name: any);
+    get padding(): Readonly<import("../index.js").Margin>;
+    set padding(p: Readonly<import("../index.js").Margin>);
     layout(skin: any): void;
     render(skin: any): void;
 }

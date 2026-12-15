@@ -508,13 +508,255 @@ test('inspector shows the tree and edits properties through the factory', () => 
 	tb.setBounds(10, 10, 100, 20);
 	const inspector = G.Inspector.attach(canvas, { visible: true });
 	settle();
+	inspector.tree.focus();
 	inspector.select(tb);
 	settle();
 	assert.equal(inspector.tree.selectedNode, tb);
-	const row = inspector.props.find('TextBox properties').find('Text');
+	assert.equal(State.keyboardFocus, inspector.tree, 'selecting a node does not lose tree focus to combo editors');
+	const props = inspector.props.find('TextBox properties');
+	const row = props.find('Text');
 	row.value = 'other.glb';
 	assert.equal(tb.text, 'other.glb');
+	// Enumerated properties such as Dock use a select box (PropertyComboBox) listing only valid options.
+	const dockRow = props.find('Dock');
+	assert.ok(dockRow.property instanceof G.PropertyComboBox, 'Dock uses a select box, not a freeform text field');
+	assert.deepEqual(dockRow.property.comboBox.items.map(i => i.name), ['None', 'Left', 'Right', 'Top', 'Bottom', 'Fill']);
+	dockRow.property.comboBox.selectItemByName('Top');
+	assert.equal(tb.dock, Pos.Top);
+	const hAlignRow = props.find('HorizontalAlign');
+	assert.ok(hAlignRow.property instanceof G.PropertyComboBox, 'HorizontalAlign uses a select box');
+	assert.deepEqual(hAlignRow.property.comboBox.items.map(i => i.name), ['Left', 'Center', 'Right']);
+	const boldRow = props.find('FontBold');
+	assert.ok(boldRow.property instanceof G.PropertyComboBox, 'FontBold uses a select box');
+	assert.deepEqual(boldRow.property.comboBox.items.map(i => i.name), ['false', 'true']);
+	// Subclasses inherit their base control factory rather than dropping straight to Base.
+	const num = new G.TextBoxNumeric(canvas);
+	num.setBounds(10, 40, 80, 20);
+	inspector.refresh();
+	inspector.select(num);
+	settle();
+	assert.ok(inspector.props.find('TextBox properties'), 'TextBoxNumeric inherits TextBox factory properties');
 	assert.ok(!inspector.tree.entries.some(e => e.node === inspector.window), 'the inspector hides itself from the tree');
+});
+
+test('skin icons draw at natural integer sizes without stretching or subpixel offsets', () => {
+	const drawn = [];
+	const spy = new G.Renderer();
+	spy.drawTexturedRect = (_t, x, y, w, h) => drawn.push({ x, y, w, h });
+	spy.pixelColour = () => G.Colors.White;
+	const tex = new G.Texture('mock');
+	tex.width = 512; tex.height = 512; tex.loaded = true;
+	const skin = new G.TexturedSkin(spy, tex);
+	// A 16×16 TreeView expander must still draw the 15×15 +/- sprite at exact 15×15 (never stretched to 16×16).
+	const c16 = new G.Base(canvas);
+	c16.setBounds(0, 0, 16, 16);
+	skin.drawTreeButton(c16, true);
+	skin.drawCheckBox(c16, true, false);
+	skin.drawRadioButton(c16, true, false);
+	skin.drawComboDownArrow(c16, false, false, false, false);
+	skin.drawMenuRightArrow(c16);
+	assert.equal(drawn.length, 5);
+	for (const d of drawn) {
+		assert.deepEqual([d.w, d.h], [15, 15], '15×15 icon sprite is never stretched to 16×16');
+		assert.ok(Number.isInteger(d.x) && Number.isInteger(d.y), 'icon position is integer-aligned');
+	}
+	// SimpleSkin +/- box uses an odd symmetric size on both 15×15 and 16×16 controls.
+	const rects = [];
+	const sSpy = new G.Renderer();
+	sSpy.drawFilledRect = (x, y, w, h) => rects.push({ x, y, w, h });
+	sSpy.drawLinedRect = (x, y, w, h) => rects.push({ x, y, w, h });
+	const simple = new G.SimpleSkin(sSpy);
+	simple.drawTreeButton(c16, false);
+	assert.deepEqual([rects[0].w, rects[0].h], [11, 11], 'SimpleSkin tree button keeps symmetric 11×11 box');
+	assert.ok(Number.isInteger(rects[0].x) && Number.isInteger(rects[0].y));
+	// SimpleSkin menu right arrow centres itself on any size, not just 15×15.
+	rects.length = 0;
+	const arrow20 = new G.Base(canvas);
+	arrow20.setBounds(0, 0, 20, 20);
+	simple.drawMenuRightArrow(arrow20);
+	assert.ok(rects.length > 0 && rects[0].x === 9, `arrow centred inside 20px box (got x=${rects[0]?.x})`);
+
+	// TabControl overflow scroll buttons match the 15×15 TexturedSkin scroll button sprite.
+	const tabs = new G.TabControl(canvas);
+	assert.deepEqual([tabs._scroll[0].width, tabs._scroll[0].height], [15, 15], 'TabControl scroll arrows are 15×15');
+
+	// TweakPanel checkbox leaves room for a full 15×15 sprite without clipping its bottom border.
+	const tweak = new G.TweakPanel(canvas, { title: 'P' });
+	const boolCtrl = tweak.add({ flag: true }, 'flag');
+	settle();
+	assert.ok(boolCtrl._box.width >= 15 && boolCtrl._box.height >= 15, `TweakPanel checkbox ${boolCtrl._box.width}×${boolCtrl._box.height} fits 15×15 sprite`);
+});
+
+test('controls and skins keep text, icons and 1px strokes off subpixel coordinates', () => {
+	const textCalls = [], rectCalls = [], roundCalls = [], lineCalls = [];
+	const spy = new G.Renderer();
+	spy.renderText = (_f, x, y, text) => textCalls.push({ x, y, text });
+	spy.drawFilledRect = (x, y, w, h) => rectCalls.push({ x, y, w, h });
+	spy.drawRoundedRect = (x, y, w, h, _r, _fill, _border, bw) => roundCalls.push({ x, y, w, h, bw });
+	spy.drawLine = (x0, y0, x1, y1, w) => lineCalls.push({ x0, y0, x1, y1, w });
+	const flat = new G.FlatSkin(spy, 'light');
+	const c = new G.Canvas(flat);
+	c.setSize(400, 300);
+
+	// DatePicker calendar icon uses whole-pixel frame + 1px filled bars (zero unaligned drawLine calls).
+	const dp = new G.DatePicker(c);
+	dp.setBounds(10, 10, 130, 21); // odd height exercises .5 centering
+	c.recurseLayout(flat);
+	roundCalls.length = rectCalls.length = lineCalls.length = 0;
+	dp._button.render(flat);
+	assert.equal(lineCalls.length, 0, 'CalendarButton draws crisp 1px bars with drawFilledRect, not drawLine');
+	assert.ok(roundCalls.length === 1 && Number.isInteger(roundCalls[0].x) && Number.isInteger(roundCalls[0].y));
+	assert.ok(rectCalls.length === 3 && rectCalls.every(r => Number.isInteger(r.x) && Number.isInteger(r.y) && Number.isInteger(r.w) && Number.isInteger(r.h)));
+
+	// GradientEditor stop stems use crisp 1px integer filled rects instead of 1px vertical drawLine.
+	const grad = new G.GradientEditor(c);
+	grad.setBounds(10, 40, 201, 40);
+	c.recurseLayout(flat);
+	rectCalls.length = lineCalls.length = 0;
+	grad.render(flat);
+	assert.equal(lineCalls.length, 0, 'GradientEditor stop stems use drawFilledRect');
+	const stems = rectCalls.filter(r => r.w === 1);
+	assert.ok(stems.length >= 2 && stems.every(s => Number.isInteger(s.x) && Number.isInteger(s.y)));
+
+	// FlatSkin window minimize/maximize glyphs sit on integer pixel positions with no drawLine.
+	const wb = new G.Base(c);
+	wb.setBounds(0, 0, 31, 24);
+	roundCalls.length = rectCalls.length = lineCalls.length = 0;
+	flat.drawWindowMaximizeButton(wb, false, false, false, false);
+	flat.drawWindowMinimizeButton(wb, false, false, false);
+	assert.equal(lineCalls.length, 0, 'FlatSkin minimize bar uses crisp drawFilledRect');
+	assert.ok(roundCalls.every(r => Number.isInteger(r.x) && Number.isInteger(r.y)));
+	assert.ok(rectCalls.every(r => Number.isInteger(r.x) && Number.isInteger(r.y) && r.h === 1));
+
+	// Console repeat badge, TextureView placeholder, DataGrid right-aligned cells and Calendar day circles use integer coords.
+	const tv = new G.TextureView(c);
+	tv.setBounds(10, 90, 121, 81);
+	c.recurseLayout(flat);
+	textCalls.length = 0;
+	tv._area.render(flat);
+	assert.ok(textCalls.length === 1 && Number.isInteger(textCalls[0].x) && Number.isInteger(textCalls[0].y), 'TextureView placeholder text sits on whole pixels');
+
+	const cons = new G.Console(c);
+	cons.setBounds(10, 180, 201, 60);
+	cons.log('repeat');
+	cons.log('repeat');
+	c.recurseLayout(flat);
+	textCalls.length = 0;
+	for (const row of cons._list.visibleRows) row.render(flat);
+	assert.ok(textCalls.length >= 2 && textCalls.every(t => Number.isInteger(t.x) && Number.isInteger(t.y)), 'Console badge and message text sit on whole pixels');
+
+	roundCalls.length = 0;
+	const day = new G.Base(c);
+	day.setBounds(0, 0, 27, 24);
+	flat.drawCalendarDay(day, true, false, true, false);
+	assert.ok(roundCalls.length === 1 && Number.isInteger(roundCalls[0].x) && Number.isInteger(roundCalls[0].y), 'Calendar day circle sits on whole pixels');
+
+	// Symbol helpers stay symmetric on the half-pixel device grid even at fractional scales.
+	spy.scale = 1.25;
+	spy.offsetX = 11;
+	spy.offsetY = 7;
+	const polyCalls = [];
+	spy.drawPolyline = pts => polyCalls.push(pts);
+	flat.drawChevron(7.3, 7.3, 7, 'down', G.Colors.Black, 1.5);
+	const apexX = (polyCalls[0][2] + spy.offsetX) * spy.scale * spy.pixelRatio;
+	assert.equal(Math.round(apexX * 2), apexX * 2, 'chevron apex snaps to device half-pixel symmetry grid');
+	c.dispose();
+});
+
+test('skin texture slices and control paddings leave borders, arrows and scroll bars unclipped', () => {
+	// TexturedSkin slices: textBox.disabled starts at y=194 (not 193) and window.mini* at x=130/162/194 (not 128/160/192).
+	const r = new G.Renderer();
+	const tex = { width: 512, height: 512, failed: false, refs: 1 };
+	const skin = new G.TexturedSkin(r, tex);
+	assert.equal(Math.round(skin.textures.textBox.disabled.vs[0] * 512), 194, 'textBox.disabled aligns to row 194');
+	assert.equal(Math.round(skin.textures.textBox.disabled.vs[3] * 512), 215, 'textBox.disabled includes bottom border row 214');
+	assert.equal(Math.round(skin.textures.window.mini.u0 * 512), 130, 'window.mini does not chop right border at x=159');
+	assert.equal(Math.round(skin.textures.window.miniHover.u0 * 512), 162, 'window.miniHover does not chop right border at x=191');
+	assert.equal(Math.round(skin.textures.window.miniDown.u0 * 512), 194, 'window.miniDown does not chop right border at x=223');
+
+	const c = new G.Canvas(skin);
+	c.setSize(600, 400);
+
+	// Vertical-only ScrollControl must not extend innerPanel 1px under the vertical scroll bar.
+	const list = new G.CollapsibleList(c);
+	list.setBounds(0, 0, 160, 100);
+	const cat = list.add('Section');
+	for (let i = 0; i < 8; i++) cat.add(`Item ${i}`);
+	c.recurseLayout(skin);
+	c.recurseLayout(skin);
+	assert.ok(!list.verticalScrollBar.hidden, 'list shows vertical scrollbar');
+	assert.ok(list.innerPanel.x + list.innerPanel.width <= list.verticalScrollBar.x, 'ScrollControl innerPanel stops at scrollbar left edge');
+	assert.ok(list.innerPanel.x + cat.x + cat.width <= list.verticalScrollBar.x - 3, 'CollapsibleCategory keeps breathing room before scrollbar');
+
+	// ComboBox aligns flush (zero left external margin), reserves right padding for the arrow, and enables ellipsis.
+	const combo = new G.ComboBox(c);
+	combo.setBounds(10, 110, 90, 22);
+	combo.addItem('A very long option name that would otherwise overlap the arrow');
+	c.recurseLayout(skin);
+	assert.equal(combo.margin.left, 0, 'ComboBox does not shift right by an unexpected external margin');
+	assert.ok(combo.textPadding.right >= 20, 'ComboBox reserves right text padding for its dropdown arrow');
+	assert.equal(combo.ellipsis, true, 'ComboBox shortens overflowing labels with ellipsis');
+
+	// SpinBox and NumericUpDown place up/down buttons flush inside the right border without double-applying padding.
+	const sb = new G.SpinBox(c);
+	sb.setBounds(10, 140, 100, 22);
+	sb.showButtons = true;
+	c.recurseLayout(skin);
+	assert.equal(sb._buttons.right, sb.width - 2, 'SpinBox buttons sit 2px inside right edge, not offset by padding.right');
+	assert.ok(sb.padding.right >= 16, 'SpinBox reserves padding for its buttons');
+	sb.showButtons = false;
+	assert.equal(sb.padding.right, 4, 'hiding SpinBox buttons restores default right padding');
+
+	const num = new G.NumericUpDown(c);
+	num.setBounds(10, 170, 100, 22);
+	c.recurseLayout(skin);
+	assert.equal(num._buttons.right, num.width - 2, 'NumericUpDown buttons sit flush inside right edge');
+	assert.ok(num.padding.right >= 16, 'NumericUpDown reserves right text padding for its buttons');
+
+	// TextBox clips children inside its 1px border and clips text inside its padded inner rect.
+	const tb = new G.TextBox(c);
+	tb.setBounds(10, 200, 120, 22);
+	assert.equal(tb.childClipInset, 1);
+	assert.deepEqual(tb._textClipRect, [3, 1, 114, 20]);
+
+	// Menu keeps items inside its frame border while MenuStrip remains frameless.
+	const menu = new G.Menu(c);
+	menu.addItem('Action');
+	menu.open(10, 230);
+	c.recurseLayout(skin);
+	assert.equal(menu.frame, 2);
+	assert.equal(menu.innerPanel.x, 2);
+	assert.equal(menu.innerPanel.y, 2);
+	const strip = new G.MenuStrip(c);
+	assert.equal(strip.frame, 0);
+
+	// Toggle buttons in FlatSkin and SimpleSkin distinguish ON vs OFF visually, and Console dims untoggled filters.
+	const flatCalls = [];
+	const flatR = new G.Renderer();
+	flatR.drawRoundedRect = (x, y, w, h, rad, fill, border) => flatCalls.push({ fill, border });
+	const flatDark = new G.FlatSkin(flatR, 'dark');
+	const fc = new G.Canvas(flatDark);
+	const cons = new G.Console(fc);
+	const errBtn = cons._levelButtons.error;
+	errBtn.toggleState = true;
+	errBtn.updateColours();
+	flatCalls.length = 0;
+	errBtn.render(flatDark);
+	const onDraw = flatCalls.at(-1);
+	const onText = errBtn.textColor;
+	errBtn.toggleState = false;
+	errBtn.updateColours();
+	flatCalls.length = 0;
+	errBtn.render(flatDark);
+	const offDraw = flatCalls.at(-1);
+	const offText = errBtn.textColor;
+	assert.notEqual(onDraw.fill.rgba, offDraw.fill.rgba, 'FlatSkin toggle ON/OFF use distinct fill colours');
+	assert.equal(onDraw.border.rgba, flatDark.palette.accent.rgba, 'FlatSkin toggle ON uses accent border');
+	assert.notEqual(onDraw.border.rgba, offDraw.border.rgba, 'FlatSkin toggle ON/OFF use distinct border colours');
+	assert.equal(offText.rgba, flatDark.colors.textDim.rgba, 'Console level button dims text when toggled off');
+	assert.notEqual(onText.rgba, offText.rgba, 'Console level button text colour reflects toggle state');
+	fc.dispose();
+	c.dispose();
 });
 
 test('themes are data: applying one restyles, and canvases re-measure and redraw', () => {
@@ -1049,7 +1291,7 @@ test('menus stay on the canvas, and are as tall as the items that show', () => {
 	settle();
 	assert.ok(menu.x + menu.width <= canvas.width && menu.y + menu.height <= canvas.height, `at ${menu.x},${menu.y}`);
 	const full = menu.height;
-	assert.equal(full, items.reduce((h, i) => h + i.height, 0));
+	assert.equal(full, items.reduce((h, i) => h + i.height, 0) + menu.frame * 2);
 	items[1].hidden = true;
 	settle();
 	assert.equal(menu.height, full - items[1].height, 'a hidden item leaves no gap');
@@ -1486,7 +1728,7 @@ test('the console wraps its filter bar in a narrow console', () => {
 
 test('toasts are no wider than the canvas', () => {
 	canvas.setSize(260, 400);
-	const toast = G.Toast.show(canvas, 'A message long enough to need wrapping in a toast this narrow.', { duration: 0 });
+	const toast = G.Toast.show(canvas, 'A message long enough to wrap in a narrow toast.', { duration: 0 });
 	settle();
 	const stack = toast.parent;
 	assert.ok(stack.x >= 0 && stack.right <= 260, `stack at ${stack.x}..${stack.right}`);
@@ -2948,9 +3190,15 @@ test('OpenSlug bundled default .osf fonts load, resolve, shape, round-trip .slug
 	assert.notEqual(sans, serif, 'serif resolves to IBM Plex Serif');
 	assert.notEqual(sans, mono, 'monospace resolves to JetBrains Mono');
 
-	// Skin defaults use Ubuntu.
+	// Skin defaults use 12px Ubuntu.
 	assert.equal(canvas.skin.defaultFont.facename, 'Ubuntu');
-	assert.equal(new G.FlatSkin(canvas.skin.renderer, 'dark').defaultFont.facename.startsWith('Ubuntu'), true);
+	assert.equal(canvas.skin.defaultFont.size, 12);
+	const darkSkin = new G.FlatSkin(canvas.skin.renderer, 'dark');
+	assert.equal(darkSkin.defaultFont.facename.startsWith('Ubuntu'), true);
+	assert.equal(darkSkin.defaultFont.size, 12);
+	const texSkin = new G.TexturedSkin(canvas.skin.renderer, /** @type {any} */ ({ width: 512, height: 512 }));
+	assert.equal(texSkin.defaultFont.facename, 'Ubuntu');
+	assert.equal(texSkin.defaultFont.size, 12);
 
 	// Scale-independent em-space measurement, kerning, and glyph precomputation.
 	const wAV = sans.shape('AV', [], false).advanceEm;
@@ -3250,3 +3498,735 @@ test('linear-light sRGB blending: FlatSkin unfocused selection stays opaque with
 		assert.ok(ratio > 1.9, `${theme} unfocused selection keeps readable contrast (${ratio.toFixed(2)})`);
 	}
 });
+
+test('Theme Studio: presets, procedural generator, WCAG audit/auto-fix, serialization and live editor', async () => {
+	const {
+		THEME_PRESETS, PRESET_KEYS, auditContrast, autoFixContrast,
+		generateTheme, invertThemePolarity, diffThemes, serializeTheme,
+		gradePalette, autoDeriveStates, simulateColorBlindness,
+	} = await import('../demo/theme-presets.js');
+	const { createThemeEditor } = await import('../demo/theme-editor.js');
+
+	assert.ok(PRESET_KEYS.length >= 13);
+	const classicSkin = new G.FlatSkin(new G.Renderer(), 'classic');
+	assert.equal(classicSkin.metrics.classic, true);
+	assert.equal(classicSkin.metrics.tabStyle, 'connected');
+	assert.equal(classicSkin.background.toHex(), '#96aaaa');
+	classicSkin.applyTheme(G.FlatThemes.dark);
+	assert.equal(classicSkin.metrics.classic, false);
+	const generated = generateTheme({ polarity: 'dark', baseHue: 210, harmony: 'complementary' });
+	assert.equal(Object.keys(generated.palette).length, 28);
+	const graded = gradePalette(generated.palette, { hueShift: 45, saturation: 0.2, brightness: 0.05 });
+	assert.notEqual(graded.accent, generated.palette.accent);
+	const derived = autoDeriveStates(generated.palette);
+	assert.ok(derived.surfaceHover && derived.surfaceDown && derived.accentText);
+	const monoSim = simulateColorBlindness(THEME_PRESETS.dark.palette, 'achromatopsia');
+	const simAcc = G.Color.from(monoSim.accent);
+	assert.ok(Math.abs(simAcc.r - simAcc.g) <= 1 && Math.abs(simAcc.g - simAcc.b) <= 1, 'achromatopsia produces monochrome');
+
+	// Low-contrast palette is detected by auditContrast and fixed by autoFixContrast.
+	const badPal = { ...THEME_PRESETS.dark.palette, text: '#2a2d33', accentText: '#4d8dff' };
+	assert.ok(auditContrast(badPal).fail > 0);
+	const { palette: fixedPal, fixed } = autoFixContrast(badPal);
+	assert.ok(fixed > 0);
+	const after = auditContrast(fixedPal);
+	assert.equal(after.passed, after.total, 'autoFixContrast resolves all audited pairs');
+
+	const flipped = invertThemePolarity(THEME_PRESETS.dark);
+	assert.ok(flipped.name.includes('Light'));
+	assert.ok(diffThemes(THEME_PRESETS.dark, flipped).length > 10);
+
+	assert.ok(JSON.parse(serializeTheme(generated, 'json')).palette.accent);
+	assert.ok(serializeTheme(generated, 'esm').includes('export const '));
+	assert.ok(serializeTheme(generated, 'css').includes('--gwen-accent:'));
+
+	// Full live Theme Studio boots cleanly, switches presets, randomizes, auto-fixes, and undoes/redoes.
+	const r = new G.Renderer();
+	const c = new G.Canvas(new G.FlatSkin(r, 'dark'));
+	c.setSize(1280, 800);
+	const ed = createThemeEditor(c, r, null, { preset: 'nord' });
+	c.doThink(); c.renderCanvas();
+	assert.equal(c.skin.themeName, 'Nord Frost');
+	ed.loadPreset('catppuccinMocha');
+	assert.equal(c.skin.themeName, 'Catppuccin Mocha');
+	ed.undo();
+	assert.equal(c.skin.themeName, 'Nord Frost');
+	ed.redo();
+	assert.equal(c.skin.themeName, 'Catppuccin Mocha');
+	ed.randomizePalette();
+	ed.runAutoFixAA();
+
+	// Editing a color from the WCAG tab must keep both the selected WCAG row and specimen preview intact.
+	const findAll = (root, pred, acc = []) => {
+		if (pred(root)) acc.push(root);
+		for (const ch of root.children) findAll(ch, pred, acc);
+		return acc;
+	};
+	const wcagPage = ed.tabs.centerTabs.getTab(4).page;
+	const wcagGrid = findAll(wcagPage, n => n instanceof G.DataGrid)[0];
+	const wcagSpecimen = findAll(wcagPage, n => n.constructor.name === 'WcagSpecimenBanner')[0];
+	const colorEditor = findAll(ed.tabs.leftTabs.getTab(1).page, n => n instanceof G.ColorEditor)[0];
+	assert.ok(wcagGrid && wcagSpecimen && colorEditor);
+	const picked = wcagGrid.rows[4];
+	assert.ok(picked && picked.pair !== wcagGrid.rows[0].pair);
+	wcagGrid.select(picked);
+	assert.equal(wcagSpecimen.pair.pair, picked.pair, 'selecting WCAG row updates specimen');
+	const beforeHex = wcagSpecimen.pair.fgHex;
+	const nextCol = G.Color.from('#ff55aa');
+	colorEditor.setColor(nextCol);
+	colorEditor.onChange.call(colorEditor, { color: nextCol });
+	assert.equal(wcagGrid.selectedRow?.pair, picked.pair, 'changing color keeps WCAG row selected');
+	assert.equal(wcagSpecimen.pair?.pair, picked.pair, 'changing color keeps WCAG specimen on same pair');
+	assert.notEqual(wcagSpecimen.pair?.fgHex, beforeHex, 'WCAG specimen reflects updated color');
+	assert.equal(wcagSpecimen.pair?.fgHex, nextCol.toHex(), 'WCAG specimen fgHex matches edited color');
+
+	// Editing the background token of the selected WCAG pair updates the preview without jumping away or hijacking fgKey.
+	ed.selectPaletteToken(picked.bgKey);
+	const bgCol = G.Color.from('#10141c');
+	colorEditor.setColor(bgCol);
+	colorEditor.onChange.call(colorEditor, { color: bgCol });
+	assert.equal(wcagGrid.selectedRow?.pair, picked.pair, 'editing bg token keeps WCAG row selected');
+	assert.equal(wcagSpecimen.pair?.pair, picked.pair, 'editing bg token keeps WCAG specimen on same pair');
+	assert.equal(wcagSpecimen.pair?.bgHex, bgCol.toHex(), 'WCAG specimen bgHex reflects edited background');
+
+	// Solarized Light preset passes 100% of WCAG pairs and ships curated multi-accent control colors
+	// without leaving stale dark-theme text colors on hidden console filter buttons.
+	const solAudit = auditContrast(THEME_PRESETS.solarizedLight.palette);
+	assert.equal(solAudit.passed, solAudit.total, 'Solarized Light passes every audited WCAG contrast pair');
+	assert.equal(THEME_PRESETS.solarizedLight.colors?.graph?.series?.length, 6, 'Solarized Light provides 6-color Solarized graph series');
+	const cSol = new G.Canvas(new G.FlatSkin(r, 'dark'));
+	cSol.setSize(1280, 800);
+	const edSol = createThemeEditor(cSol, r, null, { preset: 'solarizedLight' });
+	cSol.doThink();
+	const codePage = edSol.tabs.centerTabs.getTab(3).page;
+	const conBtn = findAll(codePage, n => n.constructor.name === 'ConsoleLevelButton')[0];
+	assert.ok(conBtn && conBtn.textColor.r + conBtn.textColor.g + conBtn.textColor.b < 240, 'Console filter buttons update text color on initial light preset load');
+	cSol.dispose();
+
+	c.dispose();
+});
+
+test('sane control defaults: splitter auto-fill, GroupBox padding, Menu callback, TweakPanel top dock, and ergonomic helpers', () => {
+	// 1. SplitterHorizontal.setPanels defaults undocked children to Pos.Fill
+	const split = new G.SplitterHorizontal(canvas);
+	split.setBounds(0, 0, 400, 200);
+	const left = new G.Base(split), right = new G.Base(split);
+	split.setPanels(left, right);
+	settle();
+	assert.equal(left.dock, Pos.Fill);
+	assert.equal(right.dock, Pos.Fill);
+	assert.ok(left.width >= 90 && right.width >= 200, `panels fill panes (${left.width}, ${right.width})`);
+
+	// 2. GroupBox.padding routes to _innerPanel without moving the title out of the top border notch
+	const gb = new G.GroupBox(canvas);
+	gb.setBounds(0, 0, 220, 120);
+	gb.text = 'Title';
+	gb.padding = [10, 14, 10, 10];
+	settle();
+	assert.equal(gb._text.y, 0, 'GroupBox title stays aligned with top border notch');
+	assert.equal(gb._innerPanel.padding.top, 14);
+
+	// 3. Menu.addItem accepts a callback function directly without creating a broken image,
+	// and SplitButton.menu re-enables its 22px icon gutter when iconMarginDisabled is cleared or an icon is added
+	const menu = new G.Menu(canvas);
+	let ran = 0;
+	const item = menu.addItem('Save', () => { ran++; }, 'Ctrl+S');
+	assert.equal(item._image, null, 'callback is not passed to setImage');
+	item.press();
+	assert.equal(ran, 1);
+	const splitBtn = new G.SplitButton(canvas);
+	const plainSplitItem = splitBtn.menu.addItem('Plain');
+	assert.equal(plainSplitItem.textPadding.left, 2);
+	splitBtn.menu.iconMarginDisabled = false;
+	assert.equal(plainSplitItem.textPadding.left, 22, 'clearing iconMarginDisabled indents existing items for icons');
+
+	// 4. Ergonomic helpers: CheckBoxWithLabel.onCheckChanged, Slider.setValue(v, false), NumericUpDown.setRange, TabControl.selectTab/tabStripPosition
+	const cb = new G.CheckBoxWithLabel(canvas);
+	let cbEvents = 0;
+	cb.onCheckChanged.add(() => cbEvents++);
+	cb.checked = true;
+	assert.equal(cbEvents, 1);
+
+	const sl = new G.HorizontalSlider(canvas);
+	sl.setRange(0, 100);
+	let slEvents = 0;
+	sl.onValueChanged.add(() => slEvents++);
+	sl.setValue(50, false);
+	assert.equal(Math.round(sl.value), 50);
+	assert.equal(slEvents, 0);
+
+	const num = new G.NumericUpDown(canvas);
+	num.setRange(10, 20);
+	num.value = 99;
+	assert.equal(num.value, 20);
+
+	const tabs = new G.TabControl(canvas);
+	tabs.addPage('A'); tabs.addPage('B');
+	tabs.selectTab(1);
+	assert.equal(tabs.currentButton.text, 'B');
+	tabs.tabStripPosition = Pos.Bottom;
+	assert.equal(tabs.tabStripPosition, Pos.Bottom);
+
+	// 5. TweakPanel docked Pos.Top auto-sizes its height instead of collapsing to 10px
+	const hostBox = new G.Base(canvas);
+	hostBox.setBounds(0, 0, 260, 400);
+	const tp = new G.TweakPanel(hostBox, { title: 'Docked' });
+	tp.dock = Pos.Top;
+	const obj = { a: 1, b: true };
+	tp.add(obj, 'a', 0, 10);
+	tp.add(obj, 'b');
+	settle();
+	assert.ok(tp.height > 40, `TweakPanel docked Pos.Top auto-sized to ${tp.height}px`);
+
+	// 6. WindowControl.padding routes to _innerPanel without pushing _titleBar down, and FlatThemes.classic renders cleanly
+	const win = new G.WindowControl(canvas);
+	win.setBounds(20, 20, 240, 160);
+	win.padding = [10, 12, 10, 10];
+	settle();
+	assert.equal(win._titleBar.y, 0, 'WindowControl title bar stays at top edge when window.padding is set');
+	assert.equal(win._innerPanel.padding.top, 12);
+
+	const r = canvas.skin.renderer;
+	const classicSkin = new G.FlatSkin(r, 'classic');
+	assert.equal(classicSkin.metrics.classic, true);
+	assert.equal(classicSkin.themeName, 'Classic Default');
+	const prevSkin = canvas.skin;
+	canvas.setSkin(classicSkin);
+	const sw = new G.ToggleSwitch(win);
+	sw.checked = true;
+	const pb = new G.ProgressBar(win);
+	pb.value = 0.6;
+	const combo = new G.ComboBox(win);
+	combo.addItem('Item');
+	r.drawPolygon([0, 0, 10, 0, 5, 8], G.Colors.Black, G.Colors.White, 1);
+	canvas.renderCanvas();
+	canvas.setSkin(prevSkin);
+});
+
+test('device-pixel-exact tab, split-button and GroupBox corners across fractional scales', () => {
+	// 1. GroupBox passes actual glyph start (10px, preserving top-left corner) and ellipsis-clamped width
+	const calls = [];
+	const origDrawGB = canvas.skin.drawGroupBox.bind(canvas.skin);
+	canvas.skin.drawGroupBox = (c, start, th, tw) => {
+		calls.push({ start, th, tw });
+		origDrawGB(c, start, th, tw);
+	};
+	const gb = new G.GroupBox(canvas);
+	gb.setBounds(10, 10, 120, 80);
+	gb.text = 'Short';
+	settle();
+	canvas.renderCanvas();
+	assert.equal(calls.at(-1).start, 10, 'GroupBox notch starts at 10px so top-left rounded corner is preserved');
+	assert.ok(calls.at(-1).tw > 0 && calls.at(-1).tw < 100);
+
+	gb.text = 'An Extremely Long GroupBox Caption That Truncates Cleanly Before Reaching The Top Right Corner';
+	settle();
+	canvas.renderCanvas();
+	assert.equal(calls.at(-1).start, 10);
+	assert.ok(calls.at(-1).tw <= 100, `truncated GroupBox notch width (${calls.at(-1).tw}) leaves top-right corner intact`);
+
+	gb.text = '';
+	settle();
+	canvas.renderCanvas();
+	assert.equal(calls.at(-1).tw, 0, 'empty GroupBox caption passes 0 notch width for unbroken top border');
+	canvas.skin.drawGroupBox = origDrawGB;
+
+	// 2. LayoutFlow with dock=Pos.Fill and default fitHeight=true settles without oscillating height
+	const fillFlow = new G.LayoutFlow(gb);
+	fillFlow.dock = Pos.Fill;
+	new G.Button(fillFlow).setSize(60, 22);
+	canvas.doThink();
+	assert.equal(canvas._layoutWanted, false, 'Pos.Fill LayoutFlow does not fight parent docking');
+
+	// 3. Recording renderer verifies exact integer device-pixel seams at fractional scales (1.15x, 1.25x, 1.5x, 1.75x)
+	class SnapRecorder extends G.Renderer {
+		constructor() { super(); this.rounded = []; this.filled = []; this.circles = []; }
+		snap(x, y, w, h) {
+			const f = this.scale * this.pixelRatio;
+			return [
+				Math.round((x + this.offsetX) * f),
+				Math.round((y + this.offsetY) * f),
+				Math.round((x + w + this.offsetX) * f),
+				Math.round((y + h + this.offsetY) * f),
+			];
+		}
+		drawFilledRect(x, y, w, h) { this.filled.push({ box: this.snap(x, y, w, h), color: this.color, clip: [this.clipX, this.clipY, this.clipW, this.clipH] }); }
+		renderText(font, x, y, text) {
+			this.texts ??= [];
+			this.texts.push({ x: x + this.offsetX, y: y + this.offsetY, text, clip: [this.clipX, this.clipY, this.clipW, this.clipH] });
+		}
+		drawRoundedRect(x, y, w, h, radius, fill, border = null, borderWidth = 0) {
+			this.rounded.push({ box: this.snap(x, y, w, h), radius, fill, border, borderWidth });
+		}
+		drawCircle(cx, cy, radius, fill, border = null, borderWidth = 0) {
+			const f = this.scale * this.pixelRatio;
+			const dcx = Math.round((cx + this.offsetX) * f * 2) * 0.5;
+			const dcy = Math.round((cy + this.offsetY) * f * 2) * 0.5;
+			this.circles.push({ dcx, dcy, dr: radius * f, fill, border, borderWidth });
+		}
+	}
+
+	const rec = new SnapRecorder();
+	const flat = new G.FlatSkin(rec, 'classic');
+	const c2 = new G.Canvas(flat);
+	c2.setBounds(0, 0, 800, 600);
+	const win = new G.WindowControl(c2);
+	win.setBounds(7, 9, 420, 260);
+	const tc = new G.TabControl(win);
+	tc.dock = Pos.Top;
+	tc.height = 140;
+	tc.addPage('Palette');
+	tc.addPage('Generator');
+	tc.addPage('Surface');
+	tc.selectTab(1);
+	const sb = new G.SplitButton(win);
+	sb.setBounds(13, 155, 82, 22);
+	sb.text = 'Export';
+
+	const renderOne = c => {
+		rec.rounded.length = 0;
+		rec.filled.length = 0;
+		rec.circles.length = 0;
+		rec.setClipRegion(0, 0, 800, 600);
+		const p = c.localPosToCanvas(0, 0);
+		rec.setRenderOffset(p.x - c.x, p.y - c.y);
+		c.doRender(flat);
+	};
+
+	for (const scale of [1.0, 1.15, 1.25, 1.33, 1.5, 1.75, 2.0]) {
+		c2.scale = scale;
+		const bw = Math.max(1, Math.round(scale));
+		for (const pos of [Pos.Top, Pos.Bottom, Pos.Left, Pos.Right]) {
+			tc.setTabStripPosition(pos);
+			c2.doThink();
+			// Drag enclosing window across several integer positions (including .5 tie positions like x=10 at 1.15x)
+			for (const wx of [7, 10, 13, 20]) {
+				win.setPos(wx, 9);
+				const b0 = tc.getTab(0), b1 = tc.getTab(1), b2 = tc.getTab(2);
+				renderOne(b0);
+				const r0 = rec.rounded.at(-1).box;
+				renderOne(b1);
+				const r1 = rec.rounded.at(-1).box;
+				renderOne(b2);
+				const r2 = rec.rounded.at(-1).box;
+				if (pos === Pos.Top || pos === Pos.Bottom) {
+					assert.equal(r0[2] - r1[0], bw, `tab 0|1 horizontal seam is exact ${bw}px at scale=${scale}, wx=${wx}`);
+					assert.equal(r1[2] - r2[0], bw, `tab 1|2 horizontal seam is exact ${bw}px at scale=${scale}, wx=${wx}`);
+				} else {
+					assert.equal(r0[3] - r1[1], bw, `tab 0|1 vertical seam is exact ${bw}px at scale=${scale}, wx=${wx}`);
+					assert.equal(r1[3] - r2[1], bw, `tab 1|2 vertical seam is exact ${bw}px at scale=${scale}, wx=${wx}`);
+				}
+
+				renderOne(sb._main);
+				const mainBorder = rec.filled.at(-1).box;
+				renderOne(sb._arrow);
+				const arrowBorder = rec.filled.find(f => f.box[1] === mainBorder[1] && f.box[3] === mainBorder[3])?.box;
+				assert.deepEqual(mainBorder, arrowBorder, `SplitButton seam borders overlap on exact ${bw}px column at scale=${scale}, wx=${wx}`);
+			}
+		}
+	}
+
+	// 4. Stacked RadioButtons fit strictly inside their clipped device bounds with identical diameter at every scale
+	const rbCtrl = new G.RadioButtonController(win);
+	rbCtrl.setBounds(10, 185, 160, 70);
+	const rOpts = [rbCtrl.addOption('A'), rbCtrl.addOption('B'), rbCtrl.addOption('C')];
+	rOpts[0].select();
+	for (const scale of [1.0, 1.15, 1.25, 1.33, 1.5, 1.75, 2.0]) {
+		c2.scale = scale;
+		c2.doThink();
+		const diams = [];
+		for (const opt of rOpts) {
+			const rb = opt.radioButton;
+			renderOne(rb);
+			const p = rb.localPosToCanvas(0, 0);
+			const x0 = Math.round(p.x * scale), y0 = Math.round(p.y * scale);
+			const x1 = Math.round((p.x + rb.width) * scale), y1 = Math.round((p.y + rb.height) * scale);
+			const outer = rec.circles[0];
+			assert.ok(outer.dcx - outer.dr >= x0 - 1e-6 && outer.dcx + outer.dr <= x1 + 1e-6, `radio X stays inside clip at scale=${scale}`);
+			assert.ok(outer.dcy - outer.dr >= y0 - 1e-6 && outer.dcy + outer.dr <= y1 + 1e-6, `radio Y stays inside clip at scale=${scale}`);
+			diams.push(Math.round(outer.dr * 2 * 1000) / 1000);
+		}
+		assert.equal(diams[0], diams[1], `sibling radio diameters match at scale=${scale}`);
+		assert.equal(diams[1], diams[2], `sibling radio diameters match at scale=${scale}`);
+	}
+
+	// 5. CodeEditor keeps its frame border and inset shading intact: full-height translucent gutter
+	//    inside [X0+bw, Y0+bw, X1-bw, Y1-bw], scrolled code clipped to the right of the gutter, and
+	//    ScrollControl content clipped above/left of visible scrollbars.
+	const ed = new G.CodeEditor(win);
+	ed.setBounds(180, 155, 210, 95);
+	ed.text = 'const veryLongIdentifier = "abcdef0123456789_abcdef0123456789";\nreturn veryLongIdentifier;';
+	assert.equal(ed.frame, 1, 'CodeEditor reserves a 1px frame for its border');
+	assert.equal(ed.childClipInset, 1, 'CodeEditor clips children inside its border');
+	for (const scale of [1.0, 1.15, 1.25, 1.33, 1.5, 1.75, 2.0]) {
+		c2.scale = scale;
+		c2.doThink();
+		ed.scrollX = 40;
+		c2.doThink();
+		rec.texts = [];
+		renderOne(ed);
+		const p = ed.localPosToCanvas(0, 0);
+		const bw = Math.max(1, Math.round(scale));
+		const ex0 = Math.round(p.x * scale), ey0 = Math.round(p.y * scale);
+		const ex1 = Math.round((p.x + ed.width) * scale), ey1 = Math.round((p.y + ed.height) * scale);
+		// Gutter tint + divider must stay strictly inside [ex0+bw, ey0+bw, ex1-bw, ey1-bw] and be translucent.
+		const gutterFills = rec.filled.filter(f => f.box[0] === ex0 + bw && f.box[1] === ey0 + bw && f.color.a > 0 && f.color.a < 255);
+		assert.ok(gutterFills.length >= 1, `CodeEditor draws a translucent gutter inside border at scale=${scale}`);
+		const gRect = gutterFills[0].box;
+		const expectBot = ed._hbar.hidden ? ey1 - bw : Math.round((p.y + ed._hbar._y) * scale);
+		assert.equal(gRect[3], expectBot, `gutter spans full viewport height to bottom/hbar at scale=${scale}`);
+		// No opaque filled rect inside CodeEditor may cover the outer top or left border.
+		const borderOverwrites = rec.filled.filter(f => f.color.a === 255 && (f.box[0] < ex0 + bw || f.box[1] < ey0 + bw) && f.box[2] > ex0 && f.box[3] > ey0);
+		assert.equal(borderOverwrites.length, 0, `no opaque child overwrites CodeEditor border at scale=${scale}`);
+		// Code text draws must be clipped to the right of the gutter and above any visible hbar.
+		const codeTexts = rec.texts.filter(t => t.text.includes('veryLongIdentifier'));
+		assert.ok(codeTexts.length > 0, `code text rendered at scale=${scale}`);
+		const gutterRight = Math.round((p.x + ed.frame + ed._metrics.gutter - 6) * scale);
+		for (const ct of codeTexts) {
+			assert.ok(Math.round(ct.clip[0] * scale) >= gutterRight, `code text clipped right of gutter at scale=${scale}`);
+			if (!ed._hbar.hidden) {
+				assert.ok(Math.round((ct.clip[1] + ct.clip[3]) * scale) <= Math.round((p.y + ed._hbar._y) * scale), `scrolled content clipped above hbar at scale=${scale}`);
+			}
+		}
+	}
+	c2.dispose();
+});
+
+test('non-reorderable tabs and buttons recover cleanly when dragged off, dropped on empty canvas, or interrupted', () => {
+	// Classic FlatSkin gives distinct down/hover/normal colours on tabs and buttons.
+	const classicCanvas = new G.Canvas(new G.FlatSkin(new G.Renderer(), 'classic'));
+	classicCanvas.setSize(800, 600);
+	const tabs = new G.TabControl(classicCanvas);
+	tabs.setBounds(20, 20, 320, 180);
+	const t1 = tabs.addPage('Tab One');
+	const t2 = tabs.addPage('Tab Two');
+	const btn = new G.Button(classicCanvas).set({ text: 'Action', x: 20, y: 240, width: 100, height: 24 });
+	let pressed = 0, rightPressed = 0, upCount = 0;
+	btn.onPress.add(() => pressed++);
+	btn.onRightPress.add(() => rightPressed++);
+	btn.onUp.add(() => upCount++);
+	for (let i = 0; i < 6; i++) { now += 0.016; classicCanvas.doThink(); classicCanvas.renderCanvas(); }
+
+	// 1. Click-drag off a non-reorderable inactive tab must keep capture, un-arm visually while dragged off,
+	//    and restore normal text colour and depressed=false on mouse-up without switching tabs.
+	const c2 = centre(t2);
+	const inactiveColors = classicCanvas.skin.colors.tab.inactive;
+	classicCanvas.inputMouseMoved(c2[0], c2[1], 0, 0);
+	classicCanvas.inputMouseButton(0, true);
+	t2.updateColours();
+	assert.equal(t2.isDepressed, true);
+	assert.equal(t2.isArmed, true);
+	assert.equal(t2.textColor, inactiveColors.down);
+
+	// Drag >5px off the tab (triggers DragAndDrop._shouldStartDragging on a non-reorderable tab).
+	classicCanvas.inputMouseMoved(c2[0] + 80, c2[1] + 90, 80, 90);
+	t2.updateColours();
+	assert.ok(State.mouseFocus === t2, 'non-reorderable tab retains mouse capture when drag is rejected');
+	assert.equal(t2.isArmed, false, 'tab un-arms when pointer leaves bounds');
+	assert.equal(t2.isHovered, false, 'captured tab does not report hovered while pointer is outside');
+	assert.equal(t2.textColor, inactiveColors.normal, 'tab text reverts from down colour while dragged off');
+
+	// Release outside the tab: depressed clears, capture releases, hover updates away, active tab unchanged.
+	classicCanvas.inputMouseButton(0, false);
+	t2.updateColours();
+	assert.equal(t2.isDepressed, false);
+	assert.equal(State.mouseFocus, null);
+	assert.ok(State.hoveredControl !== t2);
+	assert.equal(t2.textColor, inactiveColors.normal);
+	assert.ok(tabs.currentButton === t1, 'dragging off a tab cancels tab selection');
+
+	// 2. Same check for dragging off the already-active tab.
+	const c1 = centre(t1);
+	const activeColors = classicCanvas.skin.colors.tab.active;
+	classicCanvas.inputMouseMoved(c1[0], c1[1], 0, 0);
+	classicCanvas.inputMouseButton(0, true);
+	classicCanvas.inputMouseMoved(c1[0] + 100, c1[1] + 100, 100, 100);
+	classicCanvas.inputMouseButton(0, false);
+	t1.updateColours();
+	assert.equal(t1.isDepressed, false);
+	assert.equal(State.mouseFocus, null);
+	assert.equal(t1.textColor, activeColors.normal);
+
+	// 3. Reorderable tab dropped onto empty canvas or cancelled via Input.reset() must not stay hidden/stuck.
+	tabs.allowReorder = true;
+	classicCanvas.inputMouseMoved(c2[0], c2[1], 0, 0);
+	classicCanvas.inputMouseButton(0, true);
+	classicCanvas.inputMouseMoved(600, 500, 500, 400);
+	assert.ok(G.DragAndDrop.currentPackage, 'reorderable tab starts dragging');
+	assert.equal(t2.hidden, true);
+	assert.equal(t2.isDepressed, false, 'capture lost clears depressed when drag starts');
+	classicCanvas.inputMouseButton(0, false);
+	assert.equal(G.DragAndDrop.currentPackage, null, 'dropping onto empty canvas concludes DragAndDrop');
+	assert.equal(t2.hidden, false, 'tab becomes visible again after drop on empty canvas');
+	assert.equal(t2.isDepressed, false);
+
+	// Cancel mid-drag via Input.reset() (window blur).
+	classicCanvas.inputMouseMoved(c2[0], c2[1], 0, 0);
+	classicCanvas.inputMouseButton(0, true);
+	classicCanvas.inputMouseMoved(600, 500, 500, 400);
+	assert.ok(G.DragAndDrop.currentPackage);
+	Input.reset();
+	assert.equal(G.DragAndDrop.currentPackage, null, 'Input.reset cancels active DragAndDrop');
+	assert.equal(t2.hidden, false);
+
+	// Vertical tab strip reordering works along Y.
+	tabs.setTabStripPosition(Pos.Left);
+	for (let i = 0; i < 6; i++) { now += 0.016; classicCanvas.doThink(); }
+	const vc1 = centre(t1), vc2 = centre(t2);
+	classicCanvas.inputMouseMoved(vc1[0], vc1[1], 0, 0);
+	classicCanvas.inputMouseButton(0, true);
+	classicCanvas.inputMouseMoved(vc2[0], vc2[1] + Math.ceil(t2.height / 3), 0, vc2[1] - vc1[1] + 8);
+	classicCanvas.inputMouseButton(0, false);
+	for (let i = 0; i < 4; i++) { now += 0.016; classicCanvas.doThink(); }
+	assert.equal(tabs.getTab(0)?.text, 'Tab Two', 'vertical tab strip reorders by Y coordinate');
+	assert.equal(tabs.getTab(1)?.text, 'Tab One');
+
+	// 4. Button drag-off text colour, multi-button guard, stray mouse-up, blur reset, and hiding while held.
+	const cb = centre(btn), bc = classicCanvas.skin.colors.button;
+	classicCanvas.inputMouseMoved(cb[0], cb[1], 0, 0);
+	classicCanvas.inputMouseButton(0, false); // stray release without press
+	assert.equal(pressed, 0);
+	assert.equal(upCount, 0);
+
+	classicCanvas.inputMouseButton(0, true);
+	btn.updateColours();
+	assert.equal(btn.textColor, bc.down);
+	// Clicking right button while left is held must not fire rightPress or drop left capture.
+	classicCanvas.inputMouseButton(1, true);
+	classicCanvas.inputMouseButton(1, false);
+	assert.equal(rightPressed, 0);
+	assert.equal(btn.isDepressed, true);
+	assert.ok(State.mouseFocus === btn);
+	// Dragging off reverts button text colour to normal.
+	classicCanvas.inputMouseMoved(cb[0] + 200, cb[1] + 200, 200, 200);
+	btn.updateColours();
+	assert.equal(btn.isArmed, false);
+	assert.equal(btn.isHovered, false);
+	assert.equal(btn.textColor, bc.normal);
+	classicCanvas.inputMouseButton(0, false);
+	assert.equal(pressed, 0);
+	assert.equal(upCount, 1);
+
+	// Input.reset(otherCanvas) leaves this canvas's capture intact; Input.reset(thisCanvas) cancels it.
+	classicCanvas.inputMouseMoved(cb[0], cb[1], 0, 0);
+	classicCanvas.inputMouseButton(0, true);
+	assert.equal(btn.isDepressed, true);
+	Input.reset(canvas);
+	assert.equal(btn.isDepressed, true, 'blurring another canvas does not drop this canvas capture');
+	assert.ok(State.mouseFocus === btn);
+	Input.reset(classicCanvas);
+	assert.equal(btn.isDepressed, false);
+	assert.equal(State.mouseFocus, null);
+
+	// Hiding a held button immediately cancels its capture.
+	classicCanvas.inputMouseMoved(cb[0], cb[1], 0, 0);
+	classicCanvas.inputMouseButton(0, true);
+	assert.equal(btn.isDepressed, true);
+	btn.hidden = true;
+	assert.equal(btn.isDepressed, false);
+	assert.equal(State.mouseFocus, null);
+
+	classicCanvas.dispose();
+});
+
+test('stray mouse-ups, drag-off cancellations, capture loss, and popup toggles across controls', () => {
+	// 1. Slider: stray mouse-up over track must not jump the value.
+	const slider = new G.HorizontalSlider(canvas);
+	slider.setBounds(20, 20, 200, 24);
+	slider.setRange(0, 100);
+	slider.value = 25;
+
+	// 2. SearchBox: stray mouse-up or drag-off on clear button must not clear text.
+	const search = new G.SearchBox(canvas);
+	search.setBounds(20, 60, 200, 24);
+	search.text = 'hello';
+
+	// 3. Calendar: stray mouse-up or drag across days must not pick a date.
+	const cal = new G.Calendar(canvas);
+	cal.setBounds(20, 100, 220, 200);
+	cal.value = new Date(2026, 4, 10);
+	let picked = 0;
+	cal.onPick.add(() => picked++);
+
+	// 4. TweakPanel: folder header, ValueBar, and ColorController swatch popup toggle.
+	const params = { gain: 0.5, tint: '#336699' };
+	const panel = new G.TweakPanel(canvas, { title: 'Panel' });
+	panel.setPos(260, 20);
+	const numCtrl = panel.add(params, 'gain', 0, 1);
+	let barFinished = 0;
+	numCtrl.onFinishChange(() => barFinished++);
+	const colCtrl = panel.addColor(params, 'tint');
+	const folder = panel.addFolder('Sub');
+	folder.add(params, 'gain', 0, 1);
+
+	// 5. ScrollControl / BaseScrollBar: stray mouse-up or drag-off on track must not page.
+	const sc = new G.ScrollControl(canvas);
+	sc.setBounds(520, 20, 140, 120);
+	new G.Base(sc).set({ x: 0, y: 0, width: 100, height: 600 });
+
+	// 6. Toast: stray mouse-up or drag-off must not dismiss it.
+	const toast = G.Toast.show(canvas, 'Saved', { duration: 0 });
+
+	// 7. SplitButton: clicking main closes open menu and fires onPress; clicking arrow toggles closed.
+	const split = new G.SplitButton(canvas);
+	split.setBounds(520, 160, 120, 24);
+	split.text = 'Run';
+	split.menu.addItem('Alt 1');
+	let mainClicks = 0;
+	split.onPress.add(() => mainClicks++);
+
+	// 8. Timeline: capture loss clears internal drag state.
+	const timeline = new G.Timeline(canvas);
+	timeline.setBounds(260, 240, 300, 100);
+	timeline.addTrack('T', { start: new Float64Array([0]), end: new Float64Array([10]), depth: new Uint16Array([0]) });
+
+	// 9. CheckBoxWithLabel: Space release without press and disabled Space do not toggle.
+	const cbLabel = new G.CheckBoxWithLabel(canvas);
+	cbLabel.setBounds(520, 200, 160, 20);
+	cbLabel.text = 'Option';
+
+	settle();
+
+	// Slider stray mouse-up
+	canvas.inputMouseMoved(slider.x + 170, slider.y + 12, 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(slider.value, 25, 'stray mouse-up over slider track does not jump value');
+
+	// SearchBox clear button: stray mouse-up & drag-off do not clear; real click clears.
+	const clearPos = centre(search._clear);
+	canvas.inputMouseMoved(clearPos[0], clearPos[1], 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(search.text, 'hello', 'stray mouse-up over SearchBox clear button does not clear');
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseMoved(clearPos[0] + 60, clearPos[1] + 60, 60, 60);
+	canvas.inputMouseButton(0, false);
+	assert.equal(search.text, 'hello', 'dragging off SearchBox clear button cancels clear');
+	canvas.inputMouseMoved(clearPos[0], clearPos[1], 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseButton(0, false);
+	assert.equal(search.text, '', 'clicking SearchBox clear button clears text');
+
+	// Calendar DayCell: stray mouse-up & drag-off do not pick.
+	const dayA = cal._cells.find(d => d.date && d.date.getDate() === 15);
+	const dayB = cal._cells.find(d => d.date && d.date.getDate() === 16);
+	const pA = centre(dayA), pB = centre(dayB);
+	canvas.inputMouseMoved(pA[0], pA[1], 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(picked, 0, 'stray mouse-up on DayCell does not pick');
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseMoved(pB[0], pB[1], pB[0] - pA[0], pB[1] - pA[1]);
+	canvas.inputMouseButton(0, false);
+	assert.equal(picked, 0, 'dragging from one DayCell to another cancels pick');
+
+	// TweakPanel FolderHeader & ValueBar
+	const fhPos = centre(folder._header);
+	assert.equal(folder.isOpen, true);
+	canvas.inputMouseMoved(fhPos[0], fhPos[1], 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(folder.isOpen, true, 'stray mouse-up on FolderHeader does not toggle');
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseMoved(fhPos[0] + 100, fhPos[1] + 100, 100, 100);
+	canvas.inputMouseButton(0, false);
+	assert.equal(folder.isOpen, true, 'dragging off FolderHeader cancels toggle');
+
+	const barPos = centre(numCtrl._slider);
+	canvas.inputMouseMoved(barPos[0], barPos[1], 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(barFinished, 0, 'stray mouse-up on ValueSlider does not fire finish');
+
+	// TweakPanel ColorController swatch toggles popup open and closed
+	const swPos = centre(colCtrl._swatch);
+	canvas.inputMouseMoved(swPos[0], swPos[1], 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseButton(0, false);
+	assert.ok(colCtrl._popup?.isOpen, 'first click on swatch opens colour popup');
+	canvas.inputMouseMoved(swPos[0], swPos[1], 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseButton(0, false);
+	assert.ok(!colCtrl._popup?.isOpen, 'second click on swatch closes colour popup instead of reopening it');
+
+	// BaseScrollBar track: stray mouse-up & drag-off do not scroll
+	const vb = sc._vbar;
+	const trackPt = vb.localPosToCanvas(Math.floor(vb.width / 2), vb.height - 25);
+	canvas.inputMouseMoved(trackPt.x, trackPt.y, 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(vb.scrolledAmount, 0, 'stray mouse-up on scrollbar track does not scroll');
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseMoved(trackPt.x + 80, trackPt.y, 80, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(vb.scrolledAmount, 0, 'dragging off scrollbar track cancels page nudge');
+
+	// Toast: stray mouse-up & drag-off do not dismiss; direct click dismisses.
+	const tPos = centre(toast);
+	canvas.inputMouseMoved(tPos[0], tPos[1], 0, 0);
+	canvas.inputMouseButton(0, false);
+	assert.equal(toast.closing, false, 'stray mouse-up on Toast does not dismiss');
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseMoved(tPos[0] - 200, tPos[1] + 200, -200, 200);
+	canvas.inputMouseButton(0, false);
+	assert.equal(toast.closing, false, 'dragging off Toast cancels dismiss');
+	canvas.inputMouseMoved(tPos[0], tPos[1], 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseButton(0, false);
+	assert.equal(toast.closing, true, 'clicking Toast dismisses it');
+
+	// SplitButton: clicking arrow toggles menu, clicking main closes menu and runs main action
+	const arrowPos = centre(split._arrow), mainPos = centre(split._main);
+	canvas.inputMouseMoved(arrowPos[0], arrowPos[1], 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseButton(0, false);
+	assert.equal(split.isMenuOpen, true);
+	canvas.inputMouseMoved(mainPos[0], mainPos[1], 0, 0);
+	canvas.inputMouseButton(0, true);
+	assert.equal(split.isMenuOpen, false, 'pressing SplitButton main closes its open menu');
+	canvas.inputMouseButton(0, false);
+	assert.equal(mainClicks, 1);
+
+	// Timeline: capture loss clears _drag
+	const lanePos = centre(timeline._lanes);
+	canvas.inputMouseMoved(lanePos[0], lanePos[1], 0, 0);
+	canvas.inputMouseButton(0, true);
+	assert.ok(timeline._drag);
+	Input.cancelCapture();
+	assert.equal(timeline._drag, null, 'Timeline clears drag state on capture loss');
+
+	// CheckBoxWithLabel keyboard Space guard
+	cbLabel.onKeySpace(false);
+	assert.equal(cbLabel.checked, false, 'Space key-up without key-down does not toggle CheckBoxWithLabel');
+	cbLabel.disabled = true;
+	cbLabel.onKeySpace(true);
+	cbLabel.onKeySpace(false);
+	assert.equal(cbLabel.checked, false, 'disabled CheckBoxWithLabel ignores Space');
+});
+
+test('TextBox keeps identical vertical text alignment before focus, during selection, and when scrolling', () => {
+	// Choose a height where (height - text.height) is odd so Math.round vs truncation would diverge by 1px.
+	const tb = new G.TextBox(canvas);
+	tb.setBounds(20, 20, 140, 23);
+	tb.text = 'Hello world';
+	settle();
+	const yInitial = tb._text.y;
+	assert.equal((tb.height - tb._text.height) & 1, 1, 'odd vertical slack exercises rounding consistency');
+
+	// Click in the middle of the text (past the scroll zone): text must not shift vertically.
+	const p = tb.localPosToCanvas(60, 11);
+	canvas.inputMouseMoved(p.x, p.y, 0, 0);
+	canvas.inputMouseButton(0, true);
+	canvas.inputMouseButton(0, false);
+	settle();
+	assert.equal(tb._text.y, yInitial, 'clicking inside TextBox does not shift text vertically');
+
+	// Overflow horizontally and scroll: text y must still match.
+	tb.text = 'A very long string that overflows the text box width significantly';
+	tb.moveCaretToEnd();
+	settle();
+	assert.equal(tb._text.y, yInitial, 'horizontally scrolled TextBox keeps identical text y');
+
+	// Shrink back and blur: text y stays identical.
+	tb.text = 'Short';
+	tb.blur();
+	settle();
+	assert.equal(tb._text.y, yInitial, 'shrinking and blurring TextBox keeps identical text y');
+});
+
+

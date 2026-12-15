@@ -18,6 +18,9 @@ export declare class TabButton extends Button {
     get tabControl(): any;
     setTabControl(control: any): void;
     get isActive(): any;
+    /** Natural integer content size without mutating bounds. */
+    _contentSize(): number[];
+    sizeToContents(): void;
     layout(skin: any): void;
     render(skin: any): void;
     dragShouldStart(): boolean;
@@ -32,11 +35,15 @@ export declare class TabButton extends Button {
 /** The row (or column) of tab buttons (Gwen::Controls::TabStrip). */
 export declare class TabStrip extends Base {
     _dropMarker: Highlight;
+    _clipWidth: number;
     /** Let the user drag tabs to reorder them or move them between tab controls. */
     allowReorder: boolean;
     constructor(parent: any, name: any);
     get shouldClip(): boolean;
     get buttons(): TabButton[];
+    getControlAt(x: any, y: any, onlyIfMouseEnabled?: boolean): any;
+    /** Paint inactive tabs first and the active tab last so neighbouring tabs never clip its border. */
+    _renderChildren(skin: any): void;
     /** Docks the strip to an edge of the tab control. */
     setTabPosition(pos: any): void;
     layout(skin: any): void;
@@ -66,7 +73,11 @@ export declare class TabControl extends Base {
     getTab(i: any): TabButton;
     get doesAllowDrag(): boolean;
     set allowReorder(b: any);
+    get tabStripPosition(): number;
+    set tabStripPosition(dock: number);
     setTabStripPosition(dock: any): void;
+    /** Selects a tab by zero-based index or `TabButton` instance. */
+    selectTab(indexOrButton: any): any;
     /**
      * Adds a tab. Pass a caption (and optionally the page control), or an
      * existing TabButton to move it here from another tab control.

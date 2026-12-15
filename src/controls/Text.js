@@ -30,7 +30,7 @@ export function fitText(r, font, text, width) {
 	while (n > 0 && offsets[n] + dots > width) n--;
 	// Do not split a surrogate pair.
 	if (n > 0 && /[\ud800-\udbff]/.test(text[n - 1])) n--;
-	return [text.slice(0, n).trimEnd() + ELLIPSIS, offsets[n] + dots];
+	return [text.slice(0, n).trimEnd() + ELLIPSIS, Math.ceil(offsets[n] + dots)];
 }
 
 /**
@@ -173,18 +173,39 @@ export class Text extends Base {
 		}
 	}
 
+	/** Rendered glyph span (excluding textPadding), accounting for ellipsis truncation. */
+	shownWidth(skin) {
+		if (!this._string || !this._font) return 0;
+		if (this.truncated) {
+			const r = (skin ?? this.skin).renderer;
+			const room = Math.max(0, this.#room), key = `${room}|${r.scale}|${r.pixelRatio}|${this._font.key}|${this._string}`;
+			if (this._fitted?.key !== key) {
+				const [text, width] = fitText(r, this._font, this._string, room);
+				this._fitted = { key, text, width };
+			}
+			return this._fitted.width;
+		}
+		return Math.max(0, this._w - this._padding.left - this._padding.right);
+	}
+
 	render(skin) {
 		if (this._wrap || !this._string || !this._font) return;
 		const r = skin.renderer;
 		r.setDrawColor(this._colorOverride ?? (this._dimmed ? skin.colors.button.disabled : this._color ?? skin.colors.label.default));
 		let text = this._string;
 		if (this.truncated) {
-			// Fitted once per string and width, not once per frame.
-			const room = Math.max(0, this.#room), key = `${room}|${r.scale}|${r.pixelRatio}|${this._font.key}|${text}`;
-			if (this._fitted?.key !== key) this._fitted = { key, text: fitText(r, this._font, text, room)[0] };
+			this.shownWidth(skin);
 			text = this._fitted.text;
 		}
-		r.renderText(this._font, this._padding.left, this._padding.top, text);
+		const clip = this._parent?._textClipRect;
+		if (clip) {
+			r.pushClip();
+			r.clipTo(clip[0] - this._x, clip[1] - this._y, clip[2], clip[3]);
+			r.renderText(this._font, this._padding.left, this._padding.top, text);
+			r.popClip();
+		} else {
+			r.renderText(this._font, this._padding.left, this._padding.top, text);
+		}
 	}
 
 	// ------------------------------------------------------------------------------------------

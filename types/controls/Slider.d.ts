@@ -6,6 +6,7 @@ export declare class SliderBar extends Dragger {
     horizontal: boolean;
     target: this;
     constructor(parent: any, name: any);
+    get shouldClip(): boolean;
     render(skin: any): void;
 }
 /** A value picked by dragging a knob along a track (Gwen::Controls::Slider). */
@@ -29,6 +30,8 @@ export declare class Slider extends Base {
     /** The current value, between min and max. */
     get value(): number;
     set value(v: number);
+    /** Sets the value, optionally firing `onValueChanged`. */
+    setValue(v: any, fire?: boolean): void;
     /** @protected Fraction (0..1) implied by where the knob currently is. */
     protected calculateValue(): number;
     /** @protected */

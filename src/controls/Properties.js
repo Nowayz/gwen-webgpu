@@ -75,7 +75,7 @@ export class PropertyComboBox extends PropertyBase {
 	get comboBox() { return this._comboBox; }
 	get propertyValue() { return this._comboBox.selectedItem?.name ?? ''; }
 	setPropertyValue(value, fireChangeEvents = false) { this._comboBox.selectItemByName(value, fireChangeEvents); }
-	get isEditing() { return this._comboBox.hasFocus; }
+	get isEditing() { return this._comboBox.hasFocus || this._comboBox.isMenuOpen; }
 	get isHovered() { return super.isHovered || this._comboBox.isHovered; }
 }
 
@@ -84,7 +84,9 @@ class ColourButton extends Button {
 		super(parent);
 		this.color = Colors.Black;
 		this.text = '';
+		this._menu = null;
 	}
+	get isMenuComponent() { return (!!this._menu && !this._menu.hidden) || super.isMenuComponent; }
 	render(skin) {
 		skin.renderer.setDrawColor(this.color);
 		skin.renderer.drawFilledRect(0, 0, this._w, this._h);
@@ -103,10 +105,17 @@ export class PropertyColorSelector extends PropertyText {
 	}
 
 	#openPicker() {
+		if (this._button._menu && !this._button._menu.hidden) {
+			this.canvas?.closeMenus();
+			return;
+		}
+		this.canvas?.closeMenus();
 		const menu = new Menu(this.canvas);
+		this._button._menu = menu;
 		menu.setSize(256, 180);
 		menu.deleteOnClose = true;
 		menu.iconMarginDisabled = true;
+		menu.onMenuClosed.add(() => { if (this._button._menu === menu) this._button._menu = null; });
 		const picker = new HSVColorPicker(menu);
 		picker.dock = Pos.Fill;
 		picker.setSize(256, 128);
@@ -196,6 +205,7 @@ export class PropertyRow extends Base {
 		label.dock = Pos.Left;
 		label.alignment = Pos.Left | Pos.Top;
 		label.margin = [2, 2, 0, 0];
+		label.ellipsis = true;
 	}
 
 	get label() { return this._label; }
@@ -246,6 +256,10 @@ export class Properties extends Base {
 
 	/** Width of the name column. */
 	get splitWidth() { return this._splitter.x; }
+	set splitWidth(w) {
+		this._splitter.x = Math.max(20, Math.round(w));
+		this.invalidateChildren();
+	}
 
 	get rows() { return this.children.filter(c => c instanceof PropertyRow && !c.hidden); }
 
@@ -268,7 +282,7 @@ export class Properties extends Base {
 		row.dock = Pos.Top;
 		row.label.text = text;
 		row.property = prop;
-		prop.setPropertyValue(String(value), true);
+		prop.setPropertyValue(String(value), false);
 		this._splitter.bringToFront();
 		return row;
 	}

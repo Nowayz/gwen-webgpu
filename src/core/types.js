@@ -242,7 +242,7 @@ export const Colors = Object.freeze({
 
 /** Description of a font. Renderers attach their own cached data to it. */
 export class Font {
-	constructor(facename = 'Ubuntu', size = 10, bold = false) {
+	constructor(facename = 'Ubuntu', size = 12, bold = false) {
 		this.facename = facename;
 		this.size = size;
 		this.bold = bold;

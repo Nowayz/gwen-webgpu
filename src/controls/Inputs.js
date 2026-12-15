@@ -159,23 +159,33 @@ export class SpinBox extends TextBox {
 		if (!b) {
 			this._buttons?.dispose();
 			this._buttons = null;
+			this._spinUp = null;
+			this.set({ padding: [this._padding.left, this._padding.top, 4, this._padding.bottom] });
 			return;
 		}
 		if (this._buttons) return;
 		const column = (this._buttons = new Base(this));
-		column.dock = Pos.Right;
-		column.width = 13;
 		const make = (up, dock) => {
 			const button = new SpinButton(column, up);
 			button.dock = dock;
 			button.onPress.add(() => this.#nudge(up ? 1 : -1, true));
 			return button;
 		};
-		make(true, Pos.Top).height = Math.floor(this._h / 2);
+		this._spinUp = make(true, Pos.Top);
 		make(false, Pos.Fill);
-		this.set({ padding: [this._padding.left, this._padding.top, 15, this._padding.bottom] });
+		this.set({ padding: [this._padding.left, this._padding.top, 16, this._padding.bottom] });
 	}
 	get showButtons() { return !!this._buttons; }
+
+	layout(skin) {
+		if (this._buttons) {
+			// Placed in the right padding, flush inside the border and outside the text area.
+			const h = Math.max(2, this._h - 4);
+			this._buttons.setBounds(this._w - 15, 2, 13, h);
+			if (this._spinUp) this._spinUp.height = Math.floor(h / 2);
+		}
+		super.layout(skin);
+	}
 
 	format(v) {
 		const p = this.precision ?? decimalsFor(this.step);
@@ -267,7 +277,7 @@ export class SpinBox extends TextBox {
 		}
 		const scrub = this._scrub;
 		this._scrub = null;
-		State.mouseFocus = null;
+		if (State.mouseFocus === this) State.mouseFocus = null;
 		if (!scrub) return;
 		if (scrub.moved) {
 			this.onFinishChange.call(this, { value: this._value });
@@ -311,7 +321,7 @@ class SpinButton extends Button {
 		super(parent);
 		this.up = up;
 	}
-	render(skin) { skin.drawNumericUpDownButton(this, this._depressed, this.up); }
+	render(skin) { skin.drawNumericUpDownButton(this, this.isArmed, this.up); }
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -368,9 +378,10 @@ export class Knob extends Base {
 			this._drag = { x, y, start: this.fraction };
 			State.mouseFocus = this;
 		} else {
-			if (this._drag) this.onFinishChange.call(this, { value: this._value });
+			if (!this._drag) return;
 			this._drag = null;
-			State.mouseFocus = null;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+			this.onFinishChange.call(this, { value: this._value });
 		}
 		this.redraw();
 	}
@@ -407,10 +418,18 @@ export class Knob extends Base {
 // ----------------------------------------------------------------------------------------------
 
 class SplitArrow extends Button {
+	get isMenuComponent() { return this._parent?.isMenuOpen || super.isMenuComponent; }
 	render(skin) {
 		const split = this._parent;
-		skin.drawButton(this, this.isArmed || split.isMenuOpen, this.isHovered, this.disabled);
-		skin.drawChevron(this._w / 2, this._h / 2, 7, 'down', this.disabled ? skin.colors.button.disabled : skin.colors.button.normal, 1.25);
+		const down = this.isArmed || split.isMenuOpen;
+		const hovered = this.isHovered && !this.disabled;
+		skin.drawButton(this, down, hovered, this.disabled);
+		const col = this.disabled ? skin.colors.button.disabled : down ? skin.colors.button.down : hovered ? skin.colors.button.hover : skin.colors.button.normal;
+		if (skin.metrics?.classic && typeof skin.drawComboDownArrow === 'function') {
+			skin.drawComboDownArrow(this, hovered, down, split.isMenuOpen, this.disabled, col);
+		} else {
+			skin.drawChevron(this._w / 2, this._h / 2, 7, 'down', col, 1.25);
+		}
 	}
 }
 
@@ -423,10 +442,12 @@ export class SplitButton extends Base {
 		super(parent, name);
 		this.keyboardInputEnabled = false;
 		this._main = new Button(this);
+		this._main._joinSide = 'right';
 		this._main.dock = Pos.Fill;
 		this._main.tabable = true;
 		this._main.keyboardInputEnabled = true;
 		this._arrow = new SplitArrow(this);
+		this._arrow._joinSide = 'left';
 		this._arrow.dock = Pos.Right;
 		this._arrow.width = 18;
 		this._arrow.margin = [-1, 0, 0, 0];
@@ -444,7 +465,6 @@ export class SplitButton extends Base {
 	get text() { return this._main.text; }
 	set text(t) { this._main.text = t; }
 	get button() { return this._main; }
-	get isMenuComponent() { return this.isMenuOpen || super.isMenuComponent; }
 
 	/** The drop-down menu, created on first use; add items to it. */
 	get menu() {
@@ -463,9 +483,10 @@ export class SplitButton extends Base {
 		const menu = this.menu, canvas = this.canvas;
 		if (this.isMenuOpen) return canvas.closeMenus();
 		canvas.closeMenus();
-		const p = this.localPosToCanvas(0, this._h);
-		menu.open(p.x, p.y, fromKeyboard);
+		const p = this.localPosToCanvas(0, 0);
 		menu.width = Math.max(menu.width, this._w);
+		menu.open(p.x, p.y + this._h + 1, fromKeyboard);
+		menu.placeAt(p.x, p.y + this._h + 1, { flipY: p.y - 1 });
 		this._arrow.redraw();
 	}
 

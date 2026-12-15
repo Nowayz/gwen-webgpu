@@ -3,7 +3,7 @@ import { Hooks, Platform, State } from '../core/State.js';
 import { Anim, AnimCallback } from '../core/Anim.js';
 import { Button } from '../controls/Button.js';
 import { Label } from '../controls/Label.js';
-import { PropertyTree } from '../controls/Properties.js';
+import { PropertyComboBox, PropertyTree } from '../controls/Properties.js';
 import { TreeView } from '../controls/TreeView.js';
 import { WindowControl } from '../controls/Window.js';
 import { ControlFactory, FACTORY_KEY } from './ControlFactory.js';
@@ -12,6 +12,16 @@ import { ControlFactory, FACTORY_KEY } from './ControlFactory.js';
 const internal = new WeakSet();
 
 const describe = c => `${c.constructor.name}${c.name ? ` "${c.name}"` : ''}${c.hidden ? ' (hidden)' : ''}`;
+
+const findFactory = control => {
+	const tagged = control.userData?.get(FACTORY_KEY);
+	if (tagged) return tagged;
+	for (let proto = Object.getPrototypeOf(control); proto; proto = Object.getPrototypeOf(proto)) {
+		const f = ControlFactory.find(proto.constructor?.name);
+		if (f) return f;
+	}
+	return ControlFactory.find('Base');
+};
 
 /**
  * A window for looking inside a running GUI: the control tree, the
@@ -141,6 +151,7 @@ export class Inspector {
 		props.clear();
 		if (!control) return;
 		const info = props.add('Control');
+		info.splitWidth = 115;
 		const p = control.localPosToCanvas(0, 0);
 		const ro = (name, value) => {
 			const row = info.add(name, String(value));
@@ -153,9 +164,10 @@ export class Inspector {
 		ro('Mouse / keyboard', `${control.mouseInputEnabled} / ${control.keyboardInputEnabled}`);
 		ro('Tab index', `${control.tabable ? control.tabIndex : '–'}`);
 		ro('Opacity', control.opacity);
-		const factory = control.userData?.get(FACTORY_KEY) ?? ControlFactory.find(control.constructor.name) ?? ControlFactory.find('Base');
+		const factory = findFactory(control);
 		if (!factory) return;
 		const editable = props.add(`${factory.name} properties`);
+		editable.splitWidth = 115;
 		for (const prop of factory.allProperties) {
 			let value;
 			try {
@@ -163,7 +175,16 @@ export class Inspector {
 			} catch {
 				continue;
 			}
-			const row = editable.add(prop.name, String(value ?? ''));
+			const str = String(value ?? '');
+			let row;
+			if (prop.options?.length) {
+				const combo = new PropertyComboBox(editable);
+				internal.add(combo.comboBox._menu);
+				for (const opt of prop.options) combo.comboBox.addItem(opt, opt);
+				row = editable.add(prop.name, combo, str);
+			} else {
+				row = editable.add(prop.name, str);
+			}
 			row.onChange.add((_r, { string }) => {
 				prop.setValue(control, string);
 				this.canvas.redraw();

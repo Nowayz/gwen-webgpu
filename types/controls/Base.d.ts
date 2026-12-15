@@ -249,6 +249,8 @@ export declare class Base extends Listener {
      * a frame that render() draws, which the contents must not cover.
      */
     get childClipInset(): number;
+    /** @protected */
+    protected _renderChildren(skin: any): void;
     /**
      * Requests a repaint of this control and everything in it. The cost does not depend on
      * how much is in it: the control records the request, and what is inside finds it there

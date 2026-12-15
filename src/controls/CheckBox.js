@@ -14,7 +14,7 @@ export class CheckBox extends Button {
 		this.setSize(15, 15);
 	}
 
-	render(skin) { skin.drawCheckBox(this, this._checked, this._depressed); }
+	render(skin) { skin.drawCheckBox(this, this._checked, this.isArmed); }
 
 	/** Radio buttons cannot be unchecked by pressing them again. */
 	get allowUncheck() { return true; }
@@ -64,16 +64,28 @@ class LabeledToggle extends Base {
 }
 
 export class CheckBoxWithLabel extends LabeledToggle {
-	constructor(parent, name) { super(parent, name, CheckBox); }
+	constructor(parent, name) {
+		super(parent, name, CheckBox);
+		this._keyHeld = false;
+	}
 	get checkbox() { return this._toggle; }
+	get onCheckChanged() { return this._toggle.onCheckChanged; }
+	get onChecked() { return this._toggle.onChecked; }
+	get onUnChecked() { return this._toggle.onUnChecked; }
 	onKeySpace(down) {
-		if (!down) this._toggle.toggle();
+		const held = this._keyHeld;
+		this._keyHeld = down;
+		if (!down && held && !this.disabled) this._toggle.toggle();
 		return true;
+	}
+	onLostKeyboardFocus() {
+		this._keyHeld = false;
+		super.onLostKeyboardFocus();
 	}
 }
 
 export class RadioButton extends CheckBox {
-	render(skin) { skin.drawRadioButton(this, this._checked, this._depressed); }
+	render(skin) { skin.drawRadioButton(this, this._checked, this.isArmed); }
 	get allowUncheck() { return false; }
 }
 
@@ -85,7 +97,7 @@ export class LabeledRadioButton extends LabeledToggle {
 	get radioButton() { return this._toggle; }
 	select() { this._toggle.checked = true; }
 	onKeySpace(down) {
-		if (down) this._toggle.checked = true;
+		if (down && !this.disabled) this._toggle.checked = true;
 		return true;
 	}
 	renderFocus(skin) {

@@ -127,7 +127,7 @@ export const Input = {
 	},
 
 	onCanvasThink(canvas) {
-		if (State.mouseFocus && !State.mouseFocus.visible) State.mouseFocus = null;
+		if (State.mouseFocus && !State.mouseFocus.visible) this.cancelCapture();
 		const focus = State.keyboardFocus;
 		// The focused control went away under the keyboard: hidden, disabled, deleted, or it never
 		// took keys in the first place (one that is tabable does, whatever keyboardInputEnabled says).
@@ -180,7 +180,7 @@ export const Input = {
 				touch.mode = 'pan';
 				touch.scroller = scroller;
 				this.cancelCapture();
-				DragAndDrop.onMouseButton(null, x, y, false);
+				DragAndDrop.cancel();
 			} else {
 				touch.mode = 'drag';
 			}
@@ -230,6 +230,13 @@ export const Input = {
 
 		if (button === 0) this._leftDown = down; else if (button === 1) this._rightDown = down;
 		const hovered = State.hoveredControl;
+		// Always conclude an active or pending drag on left release, even over empty canvas or outside the window.
+		if (!down && button === 0 && (DragAndDrop.currentPackage || DragAndDrop._lastPressed)) {
+			if (DragAndDrop.onMouseButton(hovered, x, y, false)) {
+				this._updateHovered(canvas);
+				return true;
+			}
+		}
 		if (!hovered || hovered === canvas || hovered.canvas !== canvas || !hovered.visible) {
 			if (down && button === 0) State.keyboardFocus?.blur();
 			return false;
@@ -262,12 +269,17 @@ export const Input = {
 		}
 
 		if (button === 0) {
-			if (DragAndDrop.onMouseButton(hovered, x, y, down)) return true;
+			if (DragAndDrop.onMouseButton(hovered, x, y, down)) {
+				if (!down && !State.mouseFocus) this._updateHovered(canvas);
+				return true;
+			}
 			if (isDoubleClick) hovered.onMouseDoubleClickLeft(x, y); else hovered.onMouseClickLeft(x, y, down);
+			if (!down && !State.mouseFocus) this._updateHovered(canvas);
 			return true;
 		}
 		if (button === 1) {
 			if (isDoubleClick) hovered.onMouseDoubleClickRight(x, y); else hovered.onMouseClickRight(x, y, down);
+			if (!down && !State.mouseFocus) this._updateHovered(canvas);
 			return true;
 		}
 		return false;
@@ -322,8 +334,15 @@ export const Input = {
 		return target.onKeyRelease(key);
 	},
 
-	/** Forgets all held keys, buttons and gestures, e.g. when the page loses focus. */
-	reset() {
+	/**
+	 * Forgets all held keys, buttons and gestures, e.g. when the page loses focus.
+	 * Pass `canvas` when only one host canvas blurred so another canvas's active capture is untouched.
+	 */
+	reset(canvas = null) {
+		if (!canvas || State.mouseFocus?.canvas === canvas) this.cancelCapture();
+		const dragOwner = DragAndDrop.sourceControl ?? DragAndDrop._lastPressed;
+		if (!canvas || dragOwner?.canvas === canvas) DragAndDrop.cancel();
+		if (canvas && State.mouseFocus && State.mouseFocus.canvas !== canvas) return;
 		this._keyState.fill(false);
 		this._keyTargets.fill(null);
 		this._leftDown = this._rightDown = false;

@@ -8,8 +8,8 @@ import { Label } from './Label.js';
 import { ScrollControl } from './ScrollControl.js';
 
 const ITEM_PADDING = Object.freeze(new Margin(2, 4, 4, 4));
-const ITEM_TEXT_PAD_ICON = Object.freeze(new Margin(24, 0, 16, 0));
-const ITEM_TEXT_PAD_PLAIN = Object.freeze(new Margin(0, 0, 16, 0));
+const ITEM_TEXT_PAD_ICON = Object.freeze(new Margin(22, 0, 16, 0));
+const ITEM_TEXT_PAD_PLAIN = Object.freeze(new Margin(2, 0, 16, 0));
 const STRIP_TEXT_PAD = Object.freeze(new Margin(5, 0, 5, 0));
 const STRIP_PADDING = Object.freeze(new Margin(10, 0, 10, 0));
 
@@ -192,7 +192,7 @@ export class Menu extends ScrollControl {
 	constructor(parent, name) {
 		super(parent, name);
 		/** Drop the 24px icon gutter on the left. */
-		this.iconMarginDisabled = false;
+		this._iconMarginDisabled = false;
 		/** Destroy the menu when it closes (for one-shot context menus). */
 		this.deleteOnClose = false;
 		/** The item whose submenu this is, if any. */
@@ -202,7 +202,7 @@ export class Menu extends ScrollControl {
 		this._place = null;
 		this.onMenuClosed = new Event();
 		this.setBounds(0, 0, 10, 10);
-		this.set({ padding: [2, 2, 2, 2] });
+		this.frame = 2;
 		this.autoHideBars = true;
 		this.keyboardInputEnabled = true;
 		this.setScroll(false, true);
@@ -210,6 +210,28 @@ export class Menu extends ScrollControl {
 
 	get isMenuComponent() { return true; }
 	get isMenu() { return true; }
+
+	/** Drop the 24px icon gutter on the left; updating after items are added re-aligns them. */
+	get iconMarginDisabled() { return this._iconMarginDisabled; }
+	set iconMarginDisabled(disabled) {
+		const next = !!disabled;
+		if (next === this._iconMarginDisabled) return;
+		this._iconMarginDisabled = next;
+		const gutter = next ? 0 : 22;
+		let maxW = 10;
+		for (const child of this._innerPanel.children) {
+			if (child instanceof MenuItem) {
+				child.textPadding = gutter ? ITEM_TEXT_PAD_ICON : ITEM_TEXT_PAD_PLAIN;
+				child.imageGutter = gutter;
+				child.sizeToContents();
+				maxW = Math.max(maxW, child.width + 42);
+			} else if (child instanceof MenuDivider) {
+				child.margin = [gutter ? 22 : 2, 2, 2, 2];
+			}
+		}
+		if (this._innerPanel.children.length) this.setSize(maxW, this._h);
+		this.invalidate();
+	}
 
 	/** The item the keyboard is on. */
 	get highlighted() { return this._highlighted; }
@@ -349,8 +371,8 @@ export class Menu extends ScrollControl {
 	}
 
 	layout(skin) {
-		// As tall as the items that show; a hidden one leaves no gap.
-		let height = 0;
+		// As tall as the items that show, plus top/bottom frame border; a hidden one leaves no gap.
+		let height = this._frame * 2;
 		for (const child of this._innerPanel.children) {
 			if (!child.hidden) height += child.height + child.margin.top + child.margin.bottom;
 		}
@@ -377,20 +399,31 @@ export class Menu extends ScrollControl {
 		super.layout(skin);
 	}
 
-	/** @returns {MenuItem} */
-	addItem(text, icon = '', accelerator = '') {
+	/**
+	 * Adds a menu item. `iconOrAction` may be an icon image path or a click callback
+	 * (in which case it is wired via `setAction` after any `accelerator`).
+	 * @param {string} text
+	 * @param {string | ((sender: MenuItem, info?: any) => void)} [iconOrAction]
+	 * @param {string} [accelerator]
+	 * @returns {MenuItem}
+	 */
+	addItem(text, iconOrAction = '', accelerator = '') {
+		if (typeof iconOrAction === 'string' && iconOrAction && this._iconMarginDisabled) {
+			this.iconMarginDisabled = false;
+		}
 		const item = new MenuItem(this);
 		item.padding = ITEM_PADDING;
 		item.text = text;
-		if (icon) item.setImage(icon);
+		if (typeof iconOrAction === 'string' && iconOrAction) item.setImage(iconOrAction);
 		if (accelerator) item.setAccelerator(accelerator);
+		if (typeof iconOrAction === 'function') item.setAction(iconOrAction);
 		this.onAddItem(item);
 		return item;
 	}
 
 	/** @protected */
 	onAddItem(item) {
-		const gutter = this.iconMarginDisabled ? 0 : 24;
+		const gutter = this.iconMarginDisabled ? 0 : 22;
 		item.textPadding = gutter ? ITEM_TEXT_PAD_ICON : ITEM_TEXT_PAD_PLAIN;
 		item.imageGutter = gutter;
 		item.dock = Pos.Top;
@@ -407,7 +440,7 @@ export class Menu extends ScrollControl {
 	addDivider() {
 		const divider = new MenuDivider(this);
 		divider.dock = Pos.Top;
-		divider.margin = [this.iconMarginDisabled ? 0 : 24, 0, 4, 0];
+		divider.margin = [this.iconMarginDisabled ? 2 : 22, 2, 2, 2];
 		return divider;
 	}
 
@@ -466,6 +499,7 @@ export class Menu extends ScrollControl {
 export class MenuStrip extends Menu {
 	constructor(parent, name) {
 		super(parent, name);
+		this.frame = 0;
 		this.setBounds(0, 0, 200, 22);
 		this.dock = Pos.Top;
 		this._innerPanel.padding = [5, 0, 0, 0];

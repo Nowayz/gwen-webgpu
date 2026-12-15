@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GWEN WebGPU – Theme Studio</title>
+<link rel="icon" href="data:,">
+<style>
+	html, body { margin: 0; height: 100%; overflow: hidden; background: #18191c; }
+	#gui { display: block; width: 100vw; height: 100vh; }
+</style>
+<script type="importmap">
+{ "imports": { "openslug": "../node_modules/openslug/dist/index.js" } }
+</script>
+</head>
+<body>
+<canvas id="gui"></canvas>
+<script type="module">
+import * as G from '../src/index.js';
+import { createThemeEditor } from './theme-editor.js';
+
+try {
+	const el = document.getElementById('gui');
+	const renderer = await G.WebGPURenderer.create(el);
+	const params = new URLSearchParams(location.search);
+	const preset = params.get('preset') || 'dark';
+	const skinMode = params.get('skin') || 'flat';
+	const skin = new G.FlatSkin(renderer, 'dark');
+	const canvas = new G.Canvas(skin);
+	canvas.drawBackground = true;
+	const host = new G.DomHost(el, canvas);
+	const editor = createThemeEditor(canvas, renderer, host, { preset, skin: skinMode });
+	Object.assign(globalThis, { G, canvas, renderer, host, editor, ready: true });
+} catch (error) {
+	globalThis.startupError = error;
+	document.body.style.cssText = 'margin:24px;color:#eee;background:#18191c;font:14px/1.5 system-ui,sans-serif';
+	document.body.textContent = `GWEN Theme Studio failed to start: ${error?.message ?? error}`;
+	console.error(error);
+}
+</script>
+</body>
+</html>

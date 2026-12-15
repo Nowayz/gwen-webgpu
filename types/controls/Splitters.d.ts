@@ -40,7 +40,7 @@ export declare class SplitterVertical extends Base {
     _fromEnd: any;
     _size: any;
     constructor(parent: any, name: any, vertical?: boolean);
-    /** Parents `a` and `b` to the first and second panel. */
+    /** Parents `a` and `b` to the first and second panel (defaulting undocked panels to `Pos.Fill`). */
     setPanels(a: any, b: any): void;
     getPanel(i: any): Base;
     /**

@@ -21,7 +21,7 @@ export declare class ComboBox extends Button {
     _menu: Menu;
     _arrow: DownArrow;
     constructor(parent: any, name: any);
-    get isMenuComponent(): boolean;
+    get isMenuComponent(): any;
     get isMenuOpen(): boolean;
     renderFocus(_skin: any): void;
     render(skin: any): void;

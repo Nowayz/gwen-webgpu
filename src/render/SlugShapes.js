@@ -53,6 +53,38 @@ function buildShapeInfo(shape) {
 /** @typedef {ReturnType<typeof buildShapeInfo>} ShapeRenderInfo */
 
 /**
+ * Removes degenerate zero-length line segments and snaps each curve's start point
+ * bit-for-bit to the previous curve's end point. OpenSlug's sign-bit winding rule
+ * requires closed contours to share exact vertex values; trig rounding gaps like
+ * `sin(π) ≈ -1e-16` between adjacent arc segments otherwise let horizontal or
+ * vertical rays slip through on exact symmetry axes (e.g. 1px snapped lines/pills).
+ * @param {import('openslug').Contour} contour
+ * @returns {import('openslug').Contour}
+ */
+function stitchContour(contour) {
+	const raw = contour.curves;
+	const curves = [];
+	for (let i = 0; i < raw.length; i++) {
+		const c = raw[i];
+		const isLine = c.isLine || (c.x2 === c.x3 && c.y2 === c.y3) || (c.x2 === c.x1 && c.y2 === c.y1);
+		if (isLine && Math.abs(c.x3 - c.x1) < 1e-12 && Math.abs(c.y3 - c.y1) < 1e-12) continue;
+		curves.push({ x1: c.x1, y1: c.y1, x2: c.x2, y2: c.y2, x3: c.x3, y3: c.y3, isLine: c.isLine });
+	}
+	const n = curves.length;
+	for (let i = 0; i < n; i++) {
+		const prev = curves[(i + n - 1) % n];
+		const cur = curves[i];
+		cur.x1 = prev.x3;
+		cur.y1 = prev.y3;
+		if (cur.isLine) {
+			cur.x2 = cur.x3;
+			cur.y2 = cur.y3;
+		}
+	}
+	return { curves };
+}
+
+/**
  * Reverses contour winding (reversing curve order and swapping p1/p3 of each
  * quadratic Bézier) so an inner contour punches a clean hole under OpenSlug's
  * nonzero winding rule.
@@ -139,7 +171,7 @@ export class SlugShapeCache {
 		this.lastNh = 1;
 		this.lastMinX = 0;
 		this.lastMinY = 0;
-		this._polyScratch = new Int32Array(12);
+		this._polyScratch = new Int32Array(16);
 	}
 
 	_initAtlas() {
@@ -207,7 +239,7 @@ export class SlugShapeCache {
 
 	/** @param {import('openslug').Contour[]} contours */
 	#compileShape(contours) {
-		const shape = this._atlas.addShape(contours, {
+		const shape = this._atlas.addShape(contours.map(stitchContour), {
 			polyVertexCount: 0,
 			maxBands: 16,
 		});
@@ -219,22 +251,37 @@ export class SlugShapeCache {
 
 	/**
 	 * Zero-allocation lookup for a normalized filled rounded rectangle (`max(dw, dh) = 1`).
+	 * Keyed in device pixels so wide controls never suffer quantization drift on straight edges.
 	 * Populates `lastScale`, `lastNw`, `lastNh`.
 	 * @returns {ShapeRenderInfo}
 	 */
 	roundedRectInfo(dw, dh, radius) {
-		const scale = Math.max(dw, dh);
-		const nw = dw / scale, nh = dh / scale;
-		const nr = Math.max(0, Math.min(radius / scale, nw * 0.5, nh * 0.5));
-		const qW = Math.round(nw * 2048), qH = Math.round(nh * 2048), qR = Math.round(nr * 2048);
+		const qW = Math.max(1, Math.round(dw * 2));
+		const qH = Math.max(1, Math.round(dh * 2));
+		const wPx = qW * 0.5, hPx = qH * 0.5;
+		const rPx = Math.round(Math.max(0, Math.min(radius, wPx * 0.5, hPx * 0.5)) * 4) * 0.25;
+		const qR = Math.round(rPx * 4);
+		const scale = Math.max(wPx, hPx);
+		const w = wPx / scale, h = hPx / scale;
 		this.lastScale = scale;
-		this.lastNw = qW / 2048;
-		this.lastNh = qH / 2048;
-		const key = (qW * 4096 + qH) * 4096 + qR;
-		let info = this._rrMap.get(key);
+		this.lastNw = w;
+		this.lastNh = h;
+		if (qW < 16384 && qH < 16384 && qR < 16384) {
+			const key = (qW * 16384 + qH) * 16384 + qR;
+			let info = this._rrMap.get(key);
+			if (!info) {
+				const r = rPx / scale;
+				info = this.#compileShape([makeRectContour(0, 0, w, h, r, r)]);
+				this._rrMap.set(key, info);
+			}
+			return info;
+		}
+		const sKey = `rr|${qW}|${qH}|${qR}`;
+		let info = this._shapes.get(sKey);
 		if (!info) {
-			info = this.#compileShape([makeRectContour(0, 0, qW / 2048, qH / 2048, qR / 2048, qR / 2048)]);
-			this._rrMap.set(key, info);
+			const r = rPx / scale;
+			info = this.#compileShape([makeRectContour(0, 0, w, h, r, r)]);
+			this._shapes.set(sKey, info);
 		}
 		return info;
 	}
@@ -250,21 +297,22 @@ export class SlugShapeCache {
 
 	/**
 	 * Zero-allocation lookup for a normalized hollow rounded-rectangle border ring.
-	 * Populates `lastScale`.
+	 * Keyed in device pixels so outer edges and inner 1px border edges stay pixel-exact
+	 * regardless of panel width or aspect ratio. Populates `lastScale`.
 	 * @returns {ShapeRenderInfo}
 	 */
 	roundedRectRingInfo(dw, dh, radius, bw) {
 		if (bw * 2 >= dw || bw * 2 >= dh) return this.roundedRectInfo(dw, dh, radius);
-		const scale = Math.max(dw, dh);
-		const nw = dw / scale, nh = dh / scale;
-		const nr = Math.max(0, Math.min(radius / scale, nw * 0.5, nh * 0.5));
-		const nb = bw / scale;
-		const qW = Math.round(nw * 2048), qH = Math.round(nh * 2048), qR = Math.round(nr * 2048), qB = Math.max(1, Math.round(nb * 2048));
+		const qW = Math.max(1, Math.round(dw));
+		const qH = Math.max(1, Math.round(dh));
+		const qB = Math.max(1, Math.round(bw));
+		if (qB * 2 >= qW || qB * 2 >= qH) return this.roundedRectInfo(qW, qH, radius);
+		const rPx = Math.round(Math.max(0, Math.min(radius, qW * 0.5, qH * 0.5)) * 4) * 0.25;
+		const qR = Math.round(rPx * 4);
+		const scale = Math.max(qW, qH);
 		this.lastScale = scale;
-		const key = ((qW * 4096 + qH) * 4096 + qR) * 4096 + qB;
-		let info = this._rbMap.get(key);
-		if (!info) {
-			const w = qW / 2048, h = qH / 2048, r = qR / 2048, b = qB / 2048;
+		const build = () => {
+			const w = qW / scale, h = qH / scale, r = rPx / scale, b = qB / scale;
 			const iw = w - b * 2, ih = h - b * 2;
 			let contours;
 			if (iw <= 1e-5 || ih <= 1e-5) {
@@ -276,8 +324,22 @@ export class SlugShapeCache {
 					reverseContour(makeRectContour(b, b, iw, ih, ir, ir)),
 				];
 			}
-			info = this.#compileShape(contours);
-			this._rbMap.set(key, info);
+			return this.#compileShape(contours);
+		};
+		if (qW < 4096 && qH < 4096 && qR < 4096 && qB < 256) {
+			const key = ((qW * 4096 + qH) * 4096 + qR) * 256 + qB;
+			let info = this._rbMap.get(key);
+			if (!info) {
+				info = build();
+				this._rbMap.set(key, info);
+			}
+			return info;
+		}
+		const sKey = `rb|${qW}|${qH}|${qR}|${qB}`;
+		let info = this._shapes.get(sKey);
+		if (!info) {
+			info = build();
+			this._shapes.set(sKey, info);
 		}
 		return info;
 	}
@@ -299,10 +361,10 @@ export class SlugShapeCache {
 	circleRingInfo(radius, bw) {
 		if (bw >= radius) return this.unitCircleInfo;
 		const innerRatio = Math.max(1e-4, (radius - bw) / radius);
-		const qI = Math.round(innerRatio * 2048);
+		const qI = Math.round(innerRatio * 4096);
 		let info = this._crMap.get(qI);
 		if (!info) {
-			const rIn = qI / 2048;
+			const rIn = qI / 4096;
 			info = this.#compileShape([
 				makeEllipseContour(0, 0, 1, 1),
 				reverseContour(makeEllipseContour(0, 0, rIn, rIn)),
@@ -453,6 +515,103 @@ export class SlugShapeCache {
 	shortPolyline(pts, width) {
 		const info = this.shortPolylineInfo(pts, width);
 		return { shape: info.shape, minX: this.lastMinX, minY: this.lastMinY, scale: this.lastScale };
+	}
+
+	/**
+	 * Zero-allocation lookup for a normalized filled closed polygon.
+	 * Populates `lastMinX`, `lastMinY`, `lastScale`, `lastNh`.
+	 * @param {number[] | Float64Array} pts device-pixel interleaved `[x0, y0, x1, y1, ...]`
+	 * @param {number} [len] number of coordinate elements in `pts`
+	 * @returns {ShapeRenderInfo}
+	 */
+	filledPolygonInfo(pts, len = pts.length) {
+		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+		for (let i = 0; i < len; i += 2) {
+			const x = pts[i], y = pts[i + 1];
+			if (x < minX) minX = x;
+			if (y < minY) minY = y;
+			if (x > maxX) maxX = x;
+			if (y > maxY) maxY = y;
+		}
+		const span = Math.max(maxX - minX, maxY - minY, 1);
+		const inv = 1 / span;
+		const q = len <= this._polyScratch.length ? this._polyScratch : new Int32Array(len);
+		let key = 'fp';
+		for (let i = 0; i < len; i += 2) {
+			const qx = Math.round((pts[i] - minX) * inv * 512);
+			const qy = Math.round((pts[i + 1] - minY) * inv * 512);
+			q[i] = qx;
+			q[i + 1] = qy;
+			key += `|${qx},${qy}`;
+		}
+		this.lastMinX = minX;
+		this.lastMinY = minY;
+		this.lastScale = span;
+		this.lastNh = (maxY - minY) * inv;
+		let info = this._shapes.get(key);
+		if (!info) {
+			const curves = [];
+			let area2 = 0;
+			for (let i = 0; i < len; i += 2) {
+				const j = (i + 2) % len;
+				const x1 = q[i] / 512, y1 = q[i + 1] / 512;
+				const x3 = q[j] / 512, y3 = q[j + 1] / 512;
+				area2 += x1 * y3 - x3 * y1;
+				curves.push({ x1, y1, x2: x3, y2: y3, x3, y3, isLine: true });
+			}
+			const contour = area2 < 0 ? reverseContour({ curves }) : { curves };
+			info = this.#compileShape([contour]);
+			this._shapes.set(key, info);
+		}
+		return info;
+	}
+
+	/**
+	 * Zero-allocation lookup for a normalized closed polygon outline.
+	 * Populates `lastMinX`, `lastMinY`, `lastScale`.
+	 * @param {number[] | Float64Array} pts device-pixel interleaved `[x0, y0, x1, y1, ...]`
+	 * @param {number} width stroke width in device pixels
+	 * @param {number} [len] number of coordinate elements in `pts`
+	 * @returns {ShapeRenderInfo}
+	 */
+	closedPolylineInfo(pts, width, len = pts.length) {
+		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+		for (let i = 0; i < len; i += 2) {
+			const x = pts[i], y = pts[i + 1];
+			if (x < minX) minX = x;
+			if (y < minY) minY = y;
+			if (x > maxX) maxX = x;
+			if (y > maxY) maxY = y;
+		}
+		const span = Math.max(maxX - minX, maxY - minY, width, 1);
+		const inv = 1 / span;
+		const qw = Math.round(width * inv * 512);
+		const q = len <= this._polyScratch.length ? this._polyScratch : new Int32Array(len);
+		let key = `cp|${qw}`;
+		for (let i = 0; i < len; i += 2) {
+			const qx = Math.round((pts[i] - minX) * inv * 512);
+			const qy = Math.round((pts[i + 1] - minY) * inv * 512);
+			q[i] = qx;
+			q[i + 1] = qy;
+			key += `|${qx},${qy}`;
+		}
+		this.lastMinX = minX;
+		this.lastMinY = minY;
+		this.lastScale = span;
+		let info = this._shapes.get(key);
+		if (!info) {
+			const curves = [];
+			for (let i = 0; i < len; i += 2) {
+				const j = (i + 2) % len;
+				const x1 = q[i] / 512, y1 = q[i + 1] / 512;
+				const x3 = q[j] / 512, y3 = q[j + 1] / 512;
+				curves.push({ x1, y1, x2: x3, y2: y3, x3, y3, isLine: true });
+			}
+			const w = Math.max(1 / 512, qw / 512);
+			info = this.#compileShape(strokeContours([{ curves }], [true], { width: w, cap: 'round', join: 'round' }));
+			this._shapes.set(key, info);
+		}
+		return info;
 	}
 
 	/**

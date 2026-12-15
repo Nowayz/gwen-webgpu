@@ -123,6 +123,15 @@ soft multi-pixel blurred drop shadows (`drawShadow`), 4-corner bilinear gradient
 share a minimal instanced quad pipeline interleaved in painter's order with
 OpenSlug batches.
 
+- **Spatial batching & compositing.** At frame end `WebGPURenderer` schedules
+  each pass into minimal painter's-order-preserving depth layers by tight
+  device-pixel bounds and coalesces non-overlapping primitives with matching
+  `(pipeline, texture/font, scissor)` keys across controls into shared OpenSlug
+  `TransientGeometryPool` draws and repacked quad draws (with a unified
+  `ShaderFlags.Linear` pipeline for all `SHAPE_ATLAS` vector shapes and solid
+  fills), reducing complex dashboards from ~200 draw calls to ~2–14 while
+  preserving exact pixel order and minimal tight-bbox `OpenSlugBackdrop` copies
+  when `slugWeight = 'auto'`.
 - **Replay.** A control whose subtree has not changed since the last frame
   has both its quad instances and OpenSlug vertices/indices copied from the
   previous frame instead of being generated again, also when it has moved by
@@ -132,7 +141,7 @@ OpenSlug batches.
   invalidated and the path to it; an idle standalone GUI does no work at all.
 - **Text.** `WebGPURenderer.create()` and `ThreeOverlay.create()` automatically
   load pre-compiled lossless `.osf` v1 OpenSlug default fonts from `assets/fonts/`
-  (Ubuntu regular/bold as the default interface font, IBM Plex Serif, JetBrains Mono
+  (Ubuntu Medium/Bold at 12 px as the default interface font, IBM Plex Serif, JetBrains Mono
   NL; 648 KB total vs 2.72 MB as raw `.slug`). Additional `.osf`, `.slug`, `.ttf`,
   `.otf`, or `.ttc` fonts can be loaded at runtime via
   `renderer.loadFont(name, urlOrBuffer, { bold, fallback })`,
@@ -140,17 +149,15 @@ OpenSlug batches.
   shaped once in scale-independent em space with kerning and cached per face,
   and only the glyphs inside the clip rectangle are emitted by bisection, so a
   line of 20,000 characters costs what shows of it. Complex scripts (combining
-  marks, RTL BiDi, Arabic joining) use OpenSlug's `layoutText` pipeline. All
-  GWEN text always renders with OpenSlug adaptive 4×4 supersampling
-  (`ShaderFlags.Super`), and `renderer.slugWeight` (`'auto' | boolean`)
-  controls OpenSlug's optical weight boost (`ShaderFlags.Weight`) — `'auto'`
-  uses per-pixel backdrop-aware perceptual linear blending
-  (`weightMode: 'backdrop'` via `OpenSlugBackdrop` and an overlap-safe layer
-  scheduler) on linear-light `*-srgb` targets so arbitrary foreground and
-  background colour pairs — including light-on-dark muted text, dark-on-midtone
-  surfaces, mid-bright ink on white, and glyphs straddling split or 3D
-  backgrounds — match perceptual stroke weight without haloing or bloating
-  (falling back to single-pass `'adaptive'` when `COPY_SRC` is unavailable).
+  marks, RTL BiDi, Arabic joining) use OpenSlug's `layoutText` pipeline. Both
+  OpenSlug adaptive 4×4 supersampling (`renderer.slugSupersample`,
+  `ShaderFlags.Super`) and optical weight boost (`renderer.slugWeight`,
+  `ShaderFlags.Weight`) are disabled (`false`) by default; setting
+  `renderer.slugWeight = 'auto'` enables per-pixel backdrop-aware perceptual
+  linear blending (`weightMode: 'backdrop'` via `OpenSlugBackdrop` and an
+  overlap-safe layer scheduler) on linear-light `*-srgb` targets (falling back
+  to single-pass `'adaptive'` when `COPY_SRC` is unavailable), and `true`
+  forces uniform `sqrt(cov)`.
 - **Opacity.** `control.opacity`, `fadeIn()` and `fadeOut()` apply to whole subtrees.
 - **Sprites** of textured skins are sampled half a texel inside their slice,
   so fractional scales never bleed in neighbouring sprites.
@@ -317,12 +324,12 @@ white, meant for text on that skin's dark panels.)
 
 ## Development
 
-- `npm test` – 135 headless tests (layout, input, text, Bidi caret placement, grayscale skin, linear-sRGB blending helpers, OpenSlug font/shape caches, sorting/filter fast paths, every control family, the new features) against the null renderer.
+- `npm test` – 144 headless tests (layout, input, text, Bidi caret placement, grayscale skin, sharp icon and pixel alignment, skin slice and padding checks, linear-sRGB blending helpers, OpenSlug font/shape caches, sorting/filter fast paths, Theme Studio presets/contrast/generator, every control family, the new features) against the null renderer.
 - `npm run test:fuzz` – feeds the demo random clicks, drags, keys, touches and resizes headless and checks that nothing
   throws and that the canvas goes idle afterwards; a failure prints the seed that replays it.
 - `npm run check` – type-checks the JavaScript through its JSDoc (`tsc --checkJs`); `npm run types` writes `types/`.
-- `npm run test:browser` – drives both demos in headless Chrome/Edge through real WebGPU with real mouse and
-  keyboard events (162 checks: interaction, replay correctness also while scrolling and dragging, OpenSlug linear-sRGB & backdrop-aware blending, RTL carets, grayscale skin contrast, the large-data controls, device loss,
+- `npm run test:browser` – drives the demos in headless Chrome/Edge through real WebGPU with real mouse and
+  keyboard events (170 checks: interaction, replay correctness also while scrolling and dragging, spatial layer batching & painter's-order exactness, OpenSlug linear-sRGB & backdrop-aware blending, device-pixel text/line/border alignment, RTL carets, grayscale skin contrast, the large-data controls, Theme Studio, device loss,
   fractional pixel ratios, the three.js overlay) and compares screenshots with `test/screenshots/` (`--update` rewrites them).
 - `npm run test:clip` – checks in headless Chrome/Edge that nothing is cut off (see "When there is not enough room").
 - `npm run bench` – the headless benchmarks (`tools/bench/headless.mjs`); `python3 tools/bench/browser.py` measures frames

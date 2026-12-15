@@ -1,5 +1,6 @@
 import { Pos } from '../core/types.js';
 import { Event } from '../core/Event.js';
+import { State } from '../core/State.js';
 import { Input } from '../input/Input.js';
 import { Base } from './Base.js';
 import { Button } from './Button.js';
@@ -34,6 +35,7 @@ class DayCell extends Base {
 		super(calendar);
 		this._calendar = calendar;
 		this.date = null;
+		this._depressed = false;
 		this.mouseInputEnabled = true;
 	}
 	render(skin) {
@@ -47,8 +49,27 @@ class DayCell extends Base {
 		r.setDrawColor(selected ? k.accentText : !enabled || !inMonth ? k.textDim : today ? k.accent : k.label.default);
 		r.renderText(font, Math.round((this._w - size.x) / 2), Math.round((this._h - size.y) / 2), text);
 	}
-	onMouseClickLeft(_x, _y, down) {
-		if (!down && this.date && this._calendar.isEnabled(this.date)) this._calendar.pick(this.date);
+	onMouseMoved() {
+		if (this._depressed) this.redraw();
+	}
+	onCaptureLost() {
+		this._depressed = false;
+		this.redraw();
+	}
+	onMouseClickLeft(x, y, down) {
+		if (down) {
+			if (!this.date || !this._calendar.isEnabled(this.date)) return;
+			this._depressed = true;
+			State.mouseFocus = this;
+			this.redraw();
+		} else {
+			if (!this._depressed) return;
+			const pick = this.containsCanvasPoint(x, y) && this.date && this._calendar.isEnabled(this.date);
+			this._depressed = false;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+			this.redraw();
+			if (pick) this._calendar.pick(this.date);
+		}
 	}
 }
 
@@ -59,7 +80,8 @@ class NavButton extends Button {
 		this.setSize(24, 22);
 	}
 	render(skin) {
-		if (this.isHovered || this._depressed) skin.drawButton(this, this._depressed, this.isHovered, false);
+		const armed = this.isArmed;
+		if (this.isHovered || armed) skin.drawButton(this, armed, this.isHovered, this.disabled);
 		skin.drawChevron(this._w / 2, this._h / 2, 7, this.dir < 0 ? 'left' : 'right', skin.colors.label.default, 1.5);
 	}
 }
@@ -205,14 +227,16 @@ export class Calendar extends Base {
 
 class CalendarButton extends Button {
 	render(skin) {
-		const picker = this._parent, k = skin.colors;
-		if (this.isHovered || this._depressed || picker.isOpen) skin.drawButton(this, this._depressed || picker.isOpen, this.isHovered, false);
-		const r = skin.renderer, cx = this._w / 2, cy = this._h / 2, col = k.textDim;
-		// A small calendar sheet.
-		r.drawRoundedRect(cx - 6, cy - 5, 12, 11, 2, null, col, 1.2);
-		r.drawLine(cx - 6, cy - 1.5, cx + 6, cy - 1.5, 1.2, col);
-		r.drawLine(cx - 3, cy - 7, cx - 3, cy - 4, 1.2, col);
-		r.drawLine(cx + 3, cy - 7, cx + 3, cy - 4, 1.2, col);
+		const picker = this._parent, k = skin.colors, down = this.isArmed || picker.isOpen;
+		if (this.isHovered || down) skin.drawButton(this, down, this.isHovered, this.disabled);
+		const r = skin.renderer, col = k.textDim;
+		const x = Math.trunc((this._w - 12) / 2), y = Math.trunc((this._h - 11) / 2);
+		// A small calendar sheet on whole pixels so its 1px bars never blur across pixel edges.
+		r.drawRoundedRect(x, y, 12, 11, 2, null, col, 1);
+		r.setDrawColor(col);
+		r.drawFilledRect(x + 1, y + 3, 10, 1);
+		r.drawFilledRect(x + 3, y - 2, 1, 3);
+		r.drawFilledRect(x + 8, y - 2, 1, 3);
 	}
 }
 

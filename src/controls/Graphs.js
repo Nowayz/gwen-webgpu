@@ -578,9 +578,10 @@ export class GradientEditor extends Base {
 		r.setDrawColor(k.border);
 		r.drawLinedRect(b.x, b.y, b.w, b.h);
 		s.forEach((stop, i) => {
-			const x = b.x + stop.t * b.w, y = b.y + b.h + 6;
-			r.drawLine(x, b.y + b.h, x, y - 3, 1, i === this._selected ? k.accent : k.border);
-			skin.drawHandle(x, y, 9, stop.color.withAlpha(255), i === this._selected, false);
+			const x = Math.round(b.x + stop.t * b.w), y = b.y + b.h + 6;
+			r.setDrawColor(i === this._selected ? k.accent : k.border);
+			r.drawFilledRect(x, b.y + b.h, 1, y - 3 - (b.y + b.h));
+			skin.drawHandle(x + 0.5, y, 9, stop.color.withAlpha(255), i === this._selected, false);
 		});
 	}
 

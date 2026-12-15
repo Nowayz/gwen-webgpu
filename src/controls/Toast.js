@@ -36,6 +36,7 @@ export class Toast extends Base {
 		this.set({ padding: [14, 8, 10, 8] });
 		this.width = WIDTH;
 		this._closing = false;
+		this._depressed = false;
 
 		if (title) {
 			const t = (this._title = new Label(this));
@@ -98,8 +99,21 @@ export class Toast extends Base {
 		}
 	}
 
-	onMouseClickLeft(_x, _y, down) {
-		if (!down) this.close();
+	onCaptureLost() {
+		this._depressed = false;
+	}
+
+	onMouseClickLeft(x, y, down) {
+		if (down) {
+			this._depressed = true;
+			State.mouseFocus = this;
+		} else {
+			if (!this._depressed) return;
+			const armed = this.containsCanvasPoint(x, y);
+			this._depressed = false;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+			if (armed) this.close();
+		}
 	}
 
 	close() {

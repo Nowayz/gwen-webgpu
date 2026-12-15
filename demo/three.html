@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GWEN WebGPU – three.js overlay</title>
+<link rel="icon" href="data:,">
 <style>
 	html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font: 13px system-ui, sans-serif; color: #dde; }
 	#error { padding: 24px; white-space: pre-wrap; }
@@ -92,15 +93,8 @@ try {
 	};
 	arrange();
 
-	addEventListener('resize', () => {
-		camera.aspect = innerWidth / innerHeight;
-		camera.updateProjectionMatrix();
-		renderer.setSize(innerWidth, innerHeight);
-		arrange();
-	});
-
 	let last = performance.now();
-	renderer.setAnimationLoop(() => {
+	const renderFrame = () => {
 		const now = performance.now();
 		frameMs = now - last;
 		last = now;
@@ -117,7 +111,17 @@ try {
 		}
 		renderer.render(scene, camera);
 		gui.render();
+	};
+
+	addEventListener('resize', () => {
+		camera.aspect = innerWidth / innerHeight;
+		camera.updateProjectionMatrix();
+		renderer.setSize(innerWidth, innerHeight);
+		arrange();
+		renderFrame();
 	});
+
+	renderer.setAnimationLoop(renderFrame);
 	Object.assign(globalThis, { THREE, G, renderer, gui, canvas, panel, camera, controls, scene, ready: true });
 } catch (error) {
 	const box = document.getElementById('error');

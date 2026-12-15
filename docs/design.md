@@ -212,7 +212,7 @@ through [OpenSlug](https://github.com/Nowayz/OpenSlug) (`OpenSlugRenderer`), rep
 the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
 
 - **Scale-independent shaping, lossless `.osf` delivery, and precomputed Y-down glyphs** (`src/render/SlugFonts.js`).
-  Bundled default fonts (`Ubuntu` regular/bold under UFL 1.0, `IBM Plex Serif` and
+  Bundled default fonts (`Ubuntu` Medium/Bold under UFL 1.0, `IBM Plex Serif` and
   `JetBrains Mono NL` under SIL OFL 1.1) are packed in OpenSlug's lossless `.osf` v1
   delivery format (648 KB total vs 2.72 MB as `.slug`, 4.21× smaller with bit-exact curves)
   and decoded into GPU curve/band textures on load (also accepting `.slug`, `.ttf`, `.otf`,
@@ -221,27 +221,53 @@ the Canvas2D bitmap glyph atlas and the `demo/native-text.js` DOM text overlay:
   normals and triangulations are precomputed once per glyph. Canvases (and `ThreeOverlay`)
   configure an `-srgb` swapchain view format (`bgra8unorm-srgb` / `rgba8unorm-srgb`) with
   `GPUTextureUsage.COPY_SRC` via OpenSlug's `configureSlugCanvas()` so geometric coverage
-  blends in linear light without dark fringes or dark-mode stem erosion. All GWEN text renders
-  with OpenSlug adaptive 4×4 supersampling (`ShaderFlags.Super`) and per-pixel backdrop-aware
-  perceptual linear blending (`ShaderFlags.Weight` with `weightMode: 'backdrop'` via
-  `fs_main_backdrop` and `OpenSlugBackdrop`). For every glyph fragment, `apply_backdrop_weight`
-  reads the linearized destination pixel $B$ behind the glyph and applies the closed-form
-  lightness-matched coverage adjustment $\tilde{c} = c + c(1 - c)\max(\sqrt{Y_B} - \sqrt{Y_F}, 0) / (\sqrt{Y_B} + \sqrt{Y_F} + \epsilon)$:
-  dark ink on bright or mid-tone surfaces matches perceptual lightness smoothly with bounded
-  slope ($\le 2$ at $c = 0$, eliminating `sqrt(c)` fringe puffing), while light-on-dark and
-  isoluminant pairs stay at exact physical coverage $c$ — even when a single glyph straddles
-  multiple background colours (such as a `ProgressBar` or `ThreeOverlay` 3D scene). When no
-  `COPY_SRC` target texture is supplied, `WebGPURenderer` falls back cleanly to single-pass
-  foreground-luminance `'adaptive'` weighting.
-- **Overlap-safe backdrop layer scheduler** (`src/render/WebGPURenderer.js`).
-  `WebGPURenderer.end()` partitions each linear pass into minimal painter's-order `(bg, text)`
-  layers using tight device-pixel bounding boxes (propagated through replay segments and
-  move-shifts). Non-overlapping background draws move ahead of earlier text batches while
-  preserving exact relative order, so typical UI frames (DataGrid, Console, TweakPanel)
-  coalesce into 2 backdrop region copies of only the tight union bbox of each layer's text
-  (and adjacent compatible OpenSlug batches inside each layer re-coalesce into shared GPU draw
-  calls). A new layer barrier is emitted only when a subsequent background batch overlaps an
-  earlier weighted-text batch (padded 1 px for Slug half-pixel dilation).
+  blends in linear light without dark fringes or dark-mode stem erosion. OpenSlug adaptive 4×4
+  supersampling (`slugSupersample`, `ShaderFlags.Super`) and optical weight boost (`slugWeight`,
+  `ShaderFlags.Weight`) are both disabled (`false`) by default for crisp single-pass rendering.
+  Opting into `slugWeight = 'auto'` enables per-pixel backdrop-aware perceptual linear blending
+  (`weightMode: 'backdrop'` via `fs_main_backdrop` and `OpenSlugBackdrop`): for every glyph
+  fragment, `apply_backdrop_weight` reads the linearized destination pixel $B$ behind the glyph
+  and applies the closed-form lightness-matched coverage adjustment
+  $\tilde{c} = c + c(1 - c)\max(\sqrt{Y_B} - \sqrt{Y_F}, 0) / (\sqrt{Y_B} + \sqrt{Y_F} + \epsilon)$
+  (falling back to single-pass foreground-luminance `'adaptive'` weighting when no `COPY_SRC`
+  target texture is supplied), while `slugWeight = true` forces uniform `sqrt(cov)`.
+- **Painter's-order-preserving spatial layer batcher and backdrop compositing** (`src/render/WebGPURenderer.js`).
+  Controls emit primitives in tree order (interleaving vector shapes, multiple fonts, and raster
+  quads per control). `WebGPURenderer.end()` schedules every pass (main and `cacheToTexture`
+  offscreen targets, regardless of `slugWeight`) into minimal depth layers using tight
+  device-pixel bounding boxes (padded 1 px on OpenSlug batches for half-pixel vertex dilation):
+  a batch is placed in the earliest layer `L` where every earlier overlapping batch of a different
+  `(pipeline, texture/font, scissor)` key lies in `< L` and every overlapping batch of the same
+  key lies in `≤ L`. Within each layer, same-key batches preserve exact emission order and distinct
+  keys are mutually disjoint, so cross-layer bin ordering coalesces shared keys across boundaries
+  and feeds consecutive matching OpenSlug spans into `OpenSlugRenderer.drawSubMesh()` (which packs
+  them contiguously in `TransientGeometryPool` into one GPU `drawIndexed` call) while repacking
+  reordered quad instances into a scratch upload buffer (leaving `#cur` intact for next-frame
+  replay). All `SHAPE_ATLAS` primitives (solid rects, curved shapes, and linear polygons) share
+  one unified `ShaderFlags.Linear` pipeline (`ENABLE_LINEAR` is gated per primitive by
+  `glyph.w & 0x0100`, and `SOLID_QUAD_SENTINEL` returns early). When `slugWeight = 'auto'` is
+  active, consecutive non-weighted layers merge into one pass before each tight-bbox
+  `OpenSlugBackdrop.copyRegion` snapshot and weighted text pass, and changing `slugWeight` or
+  `slugSupersample` invalidates replay and offscreen cache targets automatically.
+
+Measured draw calls across the demos in headless Edge D3D12 WebGPU (1280×800, before vs after
+spatial layer batching and unified `SHAPE_ATLAS` flags):
+
+| Demo | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `demo/theme-editor.html` (Dark / Solarized Light) | 197 draws | 7 draws | 28.1× less |
+| `demo/theme-editor.html` (`slugWeight = 'auto'`) | 197 draws | 7 draws (2 backdrop copies) | 28.1× less |
+| `demo/gallery.html` (Dark) | 159 draws | 14 draws | 11.4× less |
+| `demo/index.html` (Flat dark) | 71 draws | 2 draws | 35.5× less |
+| `demo/index.html` (Classic vector) | 97 draws | 2 draws | 48.5× less |
+| `demo/index.html` (Textured) | 94 draws | 4 draws | 23.5× less |
+| `demo/three.html` (three.js overlay) | 83 draws | 7 draws | 11.9× less |
+
+Median of three fresh `tools/bench/browser.py` runs before vs after on the same machine confirms
+the spatial batcher adds no regression on the high-throughput scroll and text benchmarks (`grid`
+1M×6 scroll 0.4/0.4/0.6 ms unchanged, `console` 120-char 1 px scroll 0.6 → 0.5 ms, `hand 16,500
+glyphs to the GPU` 2.2 → 1.8 ms, `grid` 1,000-col vertical scroll 0.6 → 0.7 ms / horizontal 0.8 ms
+unchanged).
 - **Cached vector shape atlas and direct-stroke ribbons** (`src/render/SlugShapes.js`).
   Normalized rounded rectangles, hollow rounded-rect borders, circles/rings, capsules,
   analytical quadratic-Bézier circular arcs, and short UI polylines compile once into a shared

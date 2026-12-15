@@ -65,10 +65,13 @@ export declare class Controller {
 }
 declare class FolderHeader extends Base {
     _folder: any;
+    _depressed: boolean;
     _label: Label;
     constructor(folder: any, title: any);
     render(skin: any): void;
-    onMouseClickLeft(_x: any, _y: any, down: any): void;
+    onMouseMoved(): void;
+    onCaptureLost(): void;
+    onMouseClickLeft(x: any, y: any, down: any): void;
     onKeySpace(down: any): boolean;
     onKeyReturn(down: any): boolean;
     onKeyLeft(down: any): boolean;

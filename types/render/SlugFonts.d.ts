@@ -1,10 +1,10 @@
 /**
  * Default bundled lossless `.osf` v1 OpenSlug font assets (compiled with `openslug-font`;
- * Ubuntu Regular/Bold under UFL 1.0, IBM Plex Serif & JetBrains Mono NL under SIL OFL 1.1;
+ * Ubuntu Medium/Bold under UFL 1.0, IBM Plex Serif & JetBrains Mono NL under SIL OFL 1.1;
  * see `assets/NOTICE.txt`).
  */
 export declare const DEFAULT_FONT_FILES: Readonly<{
-    'sans|0': "sans-regular.osf";
+    'sans|0': "sans-medium.osf";
     'sans|1': "sans-bold.osf";
     'serif|0': "serif-regular.osf";
     'mono|0': "mono-regular.osf";

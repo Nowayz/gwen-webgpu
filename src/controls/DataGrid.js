@@ -121,7 +121,7 @@ export function drawCells(skin, row, columns, item, font, color, inset = 0) {
 		const cell = (cells[i] ??= fitText(r, font, column.text(item, i), avail));
 		if (!cell[0]) continue;
 		let x = column.x + CELL_PADDING + lead;
-		if (column.align === 'right') x += avail - cell[1];
+		if (column.align === 'right') x += Math.round(avail - cell[1]);
 		else if (column.align === 'center') x += Math.round((avail - cell[1]) / 2);
 		r.pushClip();
 		r.clipTo(column.x, 0, column.w, h);
@@ -234,13 +234,18 @@ export class ColumnHeader extends Label {
 
 	render(skin) {
 		const grid = this._grid, sort = grid.sortColumn === this.column ? grid.sortDirection : 0;
-		skin.drawColumnHeader(this, this.isHovered && !this._resizing, this._depressed, sort);
+		const armed = this._depressed && this.isHovered;
+		skin.drawColumnHeader(this, this.isHovered && !this._resizing, armed, sort);
 	}
 
 	onMouseMoved(x, _y) {
 		if (this._resizing) {
 			const w = this._grabW + (x - this._grabX);
 			this._grid.setColumnWidth(this.column, Math.max(this.column.minWidth, w));
+			return;
+		}
+		if (this._depressed) {
+			this.redraw();
 			return;
 		}
 		this.cursor = this.#onEdge(x) ? CursorType.SizeWE : CursorType.Normal;
@@ -258,11 +263,12 @@ export class ColumnHeader extends Label {
 			}
 			State.mouseFocus = this;
 		} else {
+			if (!this._resizing && !this._depressed) return;
 			if (this._resizing) this._grid.onColumnResized.call(this._grid, { column: this.column });
 			// Released on the header it was pressed on: dragging off it calls the click off.
 			else if (this._depressed && this.containsCanvasPoint(x, _y) && this.column.sortable) this._grid.toggleSort(this.column);
 			this._resizing = this._depressed = false;
-			State.mouseFocus = null;
+			if (State.mouseFocus === this) State.mouseFocus = null;
 		}
 		this.redraw();
 	}

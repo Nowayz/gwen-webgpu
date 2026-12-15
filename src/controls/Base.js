@@ -776,14 +776,24 @@ export class Base extends Listener {
 
 	#renderChildrenInset(skin, r) {
 		const inset = this.childClipInset;
-		if (!inset) return this.#renderChildren(skin);
+		if (!inset) return this._renderChildren(skin);
+		const f = (r.scale * r.pixelRatio) || 1;
 		r.pushClip();
-		r.clipTo(inset, inset, this._w - inset * 2, this._h - inset * 2);
-		if (r.clipRegionVisible) this.#renderChildren(skin);
+		if (f === 1) {
+			r.clipTo(inset, inset, this._w - inset * 2, this._h - inset * 2);
+		} else {
+			// Match the border's exact device-pixel thickness BW = round(inset * f) on all four sides.
+			const inv = 1 / f, di = Math.max(1, Math.round(inset * f));
+			const x0 = Math.round(r.offsetX * f) + di, y0 = Math.round(r.offsetY * f) + di;
+			const x1 = Math.round((r.offsetX + this._w) * f) - di, y1 = Math.round((r.offsetY + this._h) * f) - di;
+			r.clipTo(x0 * inv - r.offsetX, y0 * inv - r.offsetY, Math.max(0, x1 - x0) * inv, Math.max(0, y1 - y0) * inv);
+		}
+		if (r.clipRegionVisible) this._renderChildren(skin);
 		r.popClip();
 	}
 
-	#renderChildren(skin) {
+	/** @protected */
+	_renderChildren(skin) {
 		const kids = this.children, n = kids.length;
 		if (n < CULL_FROM) {
 			for (let i = 0; i < n; i++) if (!kids[i]._hidden) kids[i].doRender(skin);
@@ -918,6 +928,7 @@ export class Base extends Listener {
 			parent?._markDirty();
 			if (canvas) canvas._layoutWanted = canvas._needsRedraw = true;
 		}
+		if (hidden && this.contains(State.mouseFocus)) Input.cancelCapture();
 	}
 	hide() { this.setHidden(true); }
 	show() { this.setHidden(false); }
@@ -1033,7 +1044,12 @@ export class Base extends Listener {
 		this.redraw();
 	}
 
-	get isHovered() { return State.hoveredControl === this; }
+	get isHovered() {
+		if (State.hoveredControl !== this) return false;
+		// While this control holds mouse capture, Input keeps hoveredControl pinned here
+		// so drag moves still route to it; only report hovered while the pointer is over it.
+		return State.mouseFocus !== this || this.containsCanvasPoint(Input.mousePosition.x, Input.mousePosition.y);
+	}
 	/** True if the canvas-space point lies inside this control's rectangle. */
 	containsCanvasPoint(x, y) {
 		const p = this.canvasPosToLocal(x, y);

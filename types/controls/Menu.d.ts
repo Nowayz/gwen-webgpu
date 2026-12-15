@@ -76,7 +76,7 @@ export declare class MenuItem extends Button {
 export declare class Menu extends ScrollControl {
     #private;
     /** Drop the 24px icon gutter on the left. */
-    iconMarginDisabled: boolean;
+    _iconMarginDisabled: boolean;
     /** Destroy the menu when it closes (for one-shot context menus). */
     deleteOnClose: boolean;
     /** The item whose submenu this is, if any. */
@@ -93,6 +93,9 @@ export declare class Menu extends ScrollControl {
     constructor(parent: any, name: any);
     get isMenuComponent(): boolean;
     get isMenu(): boolean;
+    /** Drop the 24px icon gutter on the left; updating after items are added re-aligns them. */
+    get iconMarginDisabled(): boolean;
+    set iconMarginDisabled(disabled: boolean);
     /** The item the keyboard is on. */
     get highlighted(): any;
     set highlighted(item: any);
@@ -136,8 +139,15 @@ export declare class Menu extends ScrollControl {
         flipY?: number;
     }): void;
     layout(skin: any): void;
-    /** @returns {MenuItem} */
-    addItem(text: any, icon?: string, accelerator?: string): MenuItem;
+    /**
+     * Adds a menu item. `iconOrAction` may be an icon image path or a click callback
+     * (in which case it is wired via `setAction` after any `accelerator`).
+     * @param {string} text
+     * @param {string | ((sender: MenuItem, info?: any) => void)} [iconOrAction]
+     * @param {string} [accelerator]
+     * @returns {MenuItem}
+     */
+    addItem(text: string, iconOrAction?: string | ((sender: MenuItem, info?: any) => void), accelerator?: string): MenuItem;
     /** @protected */
     protected onAddItem(item: any): void;
     /** The pointer leaving an item takes the highlight with it, unless its submenu is open. */

@@ -19,9 +19,9 @@
 <body>
 <div id="bar">
 	<strong>GWEN · WebGPU</strong>
-	<label>Skin <select id="skin"><option value="textured">Textured (DefaultSkin.png)</option><option value="textured2x">Textured, 2× sheet</option><option value="gray">Textured, grayscale</option><option value="light">Flat light</option><option value="dark">Flat dark</option><option value="simple">Simple (no texture)</option></select></label>
+	<label>Skin <select id="skin"><option value="textured">Textured (DefaultSkin.png)</option><option value="classic">Classic Default (vector)</option><option value="textured2x">Textured, 2× sheet</option><option value="gray">Textured, grayscale</option><option value="light">Flat light</option><option value="dark">Flat dark</option><option value="simple">Simple (no texture)</option></select></label>
 	<label>Scale <select id="scale"><option>1</option><option>1.25</option><option>1.5</option><option>2</option></select></label>
-	<a href="three.html" style="color:#9cf">three.js overlay</a> <a href="gallery.html" style="color:#9cf">gallery</a>
+	<a href="three.html" style="color:#9cf">three.js overlay</a> <a href="gallery.html" style="color:#9cf">gallery</a> <a href="theme-editor.html" style="color:#9cf">theme studio</a>
 	<span id="info"></span>
 </div>
 <canvas id="gui"></canvas>
@@ -37,6 +37,7 @@ try {
 	const asset = name => new URL(`../assets/${name}`, import.meta.url).href;
 	const skins = {
 		textured: await G.TexturedSkin.load(renderer, asset('DefaultSkin.png')),
+		classic: new G.FlatSkin(renderer, 'classic'),
 		textured2x: await G.TexturedSkin.load(renderer, asset('DefaultSkin@2x.png')),
 		gray: await G.TexturedSkin.load(renderer, asset('DefaultSkin.png'), { grayscale: true }),
 		simple: new G.SimpleSkin(renderer),

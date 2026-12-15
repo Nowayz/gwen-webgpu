@@ -15,8 +15,11 @@ export class Button extends Label {
 		this._imageGutter = 0;
 		this._centerImage = false;
 		this._depressed = false;
+		this._pressButton = -1;
 		this._keyHeld = false;
 		this._toggleState = false;
+		/** @type {'left'|'right'|null} @internal */
+		this._joinSide = null;
 		/** A toggle button flips its toggleState on every press. */
 		this.isToggle = false;
 
@@ -80,22 +83,27 @@ export class Button extends Label {
 		if (this._depressed) this.redraw();
 	}
 
-	#click(down, press) {
+	#click(down, button, press) {
 		if (this.disabled) return;
 		if (down) {
+			if (this._depressed) return;
+			this._pressButton = button;
 			this.setDepressed(true);
 			State.mouseFocus = this;
 			this._onDown?.call(this);
 		} else {
-			if (this.isArmed) press.call(this);
+			if (!this._depressed || this._pressButton !== button) return;
+			const armed = this.isArmed;
+			this._pressButton = -1;
 			this.setDepressed(false);
-			State.mouseFocus = null;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+			if (armed) press.call(this);
 			this._onUp?.call(this);
 		}
 	}
 
-	onMouseClickLeft(_x, _y, down) { this.#click(down, this.press); }
-	onMouseClickRight(_x, _y, down) { this.#click(down, this.rightPress); }
+	onMouseClickLeft(_x, _y, down) { this.#click(down, 0, this.press); }
+	onMouseClickRight(_x, _y, down) { this.#click(down, 1, this.rightPress); }
 
 	onMouseDoubleClickLeft(x, y) {
 		if (this.disabled) return;
@@ -129,10 +137,14 @@ export class Button extends Label {
 	setAction(fn, owner, data) { this.onPress.add(fn, owner, data); }
 
 	/** A touch drag that turned into scrolling cancels the press. */
-	onCaptureLost() { this.setDepressed(false); }
+	onCaptureLost() {
+		this._pressButton = -1;
+		this.setDepressed(false);
+	}
 
 	get isDepressed() { return this._depressed; }
 	setDepressed(b) {
+		if (!b) this._pressButton = -1;
 		if (this._depressed === b) return;
 		this._depressed = b;
 		this.redraw();
@@ -201,7 +213,8 @@ export class Button extends Label {
 
 	updateColours() {
 		const c = this.skin.colors.button;
-		this.textColor = this.disabled ? c.disabled : this._depressed || this._toggleState ? c.down : this.isHovered ? c.hover : c.normal;
+		const pressed = this.isArmed || (this._keyHeld && Input.isKeyDown(Key.Space)) || this._toggleState;
+		this.textColor = this.disabled ? c.disabled : pressed ? c.down : this.isHovered ? c.hover : c.normal;
 	}
 }
 

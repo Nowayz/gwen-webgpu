@@ -208,6 +208,7 @@ class Ruler extends Base {
 	onMouseWheeled(delta, deltaX) { return this._timeline._wheel(delta, deltaX); }
 	onMouseClickLeft(x, y, down) { this._timeline._press(this, x, y, down); }
 	onMouseMoved(x, y) { this._timeline._move(this, x, y); }
+	onCaptureLost() { this._timeline._cancelDrag(); }
 }
 
 class Lanes extends Base {
@@ -223,6 +224,7 @@ class Lanes extends Base {
 	onMouseDoubleClickLeft(x, y) { this._timeline._doubleClick(x, y); }
 	onMouseMoved(x, y) { this._timeline._move(this, x, y); }
 	onMouseLeave() { super.onMouseLeave(); this._timeline._hover(null, -1); }
+	onCaptureLost() { this._timeline._cancelDrag(); }
 	get capturesTouchDrag() { return true; }
 }
 
@@ -414,6 +416,11 @@ export class Timeline extends Base {
 	}
 
 	/** @internal */
+	_cancelDrag() {
+		this._drag = null;
+	}
+
+	/** @internal */
 	_press(control, x, y, down) {
 		if (down) {
 			this.focus();
@@ -422,9 +429,10 @@ export class Timeline extends Base {
 			return;
 		}
 		const drag = this._drag;
+		if (!drag) return;
 		this._drag = null;
 		if (State.mouseFocus === control) State.mouseFocus = null;
-		if (drag && !drag.moved && control === this._lanes) {
+		if (!drag.moved && control === this._lanes) {
 			const p = control.canvasPosToLocal(x, y), hit = this.spanAt(p.x, p.y);
 			this.select(hit?.track ?? -1, hit?.index ?? -1);
 		}

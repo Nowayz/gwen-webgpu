@@ -43,7 +43,7 @@ class TextureArea extends Base {
 			const text = 'No texture';
 			const size = r.measureText(skin.defaultFont, text);
 			r.setDrawColor(k.textDim);
-			r.renderText(skin.defaultFont, (this._w - size.x) / 2, (this._h - size.y) / 2, text);
+			r.renderText(skin.defaultFont, Math.round((this._w - size.x) / 2), Math.round((this._h - size.y) / 2), text);
 			return;
 		}
 		const [x, y, w, h] = this.imageRect;
@@ -72,8 +72,9 @@ class TextureArea extends Base {
 			this._drag = { x, y, px: this._view.panX, py: this._view.panY };
 			State.mouseFocus = this;
 		} else {
+			if (!this._drag) return;
 			this._drag = null;
-			State.mouseFocus = null;
+			if (State.mouseFocus === this) State.mouseFocus = null;
 		}
 	}
 

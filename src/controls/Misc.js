@@ -33,17 +33,24 @@ export class GroupBox extends Label {
 		super(parent, name);
 		this.innerMargin = 6;
 		this.mouseInputEnabled = true;
-		this.set({ textPadding: [10, 0, 0, 0] });
+		this.set({ textPadding: [10, 0, 10, 0] });
+		this.ellipsis = true;
 		this.alignment = Pos.Top | Pos.Left;
 		this._innerPanel = new Base(this);
 		this._innerPanel.dock = Pos.Fill;
 	}
+	// Route padding to the inner content panel so `groupBox.padding = ...` never pushes the title out of its border notch.
+	get padding() { return this._innerPanel ? this._innerPanel.padding : super.padding; }
+	set padding(p) { if (this._innerPanel) this._innerPanel.padding = p; else super.padding = p; }
 	layout(skin) {
 		const m = this.innerMargin;
 		this._innerPanel.margin = [m, Math.trunc(this.textHeight / 2) + m, m, m];
 		super.layout(skin);
 	}
-	render(skin) { skin.drawGroupBox(this, this.textX, this.textHeight, this.textWidth); }
+	render(skin) {
+		const start = this.textX + this._text.padding.left;
+		skin.drawGroupBox(this, start, this.textHeight, this._text.shownWidth(skin));
+	}
 }
 
 class ProgressBarThink extends Animation {
@@ -587,7 +594,7 @@ export class LayoutFlow extends Base {
 		if (row.length) place(row);
 		this.rowCount = rows;
 		const total = Math.max(1, (rows ? y - this.rowGap : pad.top) + pad.bottom);
-		if (this.fitHeight && this._h !== total) {
+		if (this.fitHeight && !(this._dock & (Pos.Fill | Pos.Left | Pos.Right)) && this._h !== total) {
 			this.height = total;
 			this.invalidateParent();
 		}

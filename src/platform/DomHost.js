@@ -1,5 +1,6 @@
 import { CursorType, Key } from '../core/types.js';
 import { Platform, State } from '../core/State.js';
+import { DragAndDrop } from '../input/DragAndDrop.js';
 import { Input } from '../input/Input.js';
 
 const KEYS = {
@@ -264,13 +265,13 @@ export class DomHost {
 		});
 		on(el, 'pointerdown', e => {
 			if (ignored(e)) return;
-			syncModifiers(e);
 			move(e);
 			const wanted = !this.passThrough || canvas.wantsPointer;
+			if (wanted) el.focus({ preventScroll: true });
+			syncModifiers(e);
 			const used = setButtons(e, this.#buttons | (BIT_OF_BUTTON[e.button] ?? 0));
 			if (!wanted) return;
 			this.#captured = e.pointerId;
-			el.focus({ preventScroll: true });
 			el.setPointerCapture(e.pointerId);
 			if (used || this.passThrough) this.#consume(e);
 		});
@@ -280,6 +281,7 @@ export class DomHost {
 			move(e);
 			if (cancelled) {
 				Input.cancelCapture();
+				DragAndDrop.cancel();
 				this.#buttons = 0;
 			} else {
 				// Every button is up now; one the GUI never saw go down is still released.
@@ -298,7 +300,7 @@ export class DomHost {
 		on(el, 'pointerup', e => release(e, false));
 		on(el, 'pointercancel', e => release(e, true));
 		on(el, 'pointerleave', () => {
-			if (State.mouseFocus) return;
+			if (State.mouseFocus || DragAndDrop.currentPackage) return;
 			canvas.inputMouseMoved(-1, -1, 0, 0);
 		});
 		on(el, 'contextmenu', e => {
@@ -362,8 +364,9 @@ export class DomHost {
 			// Keys held when the keyboard goes elsewhere were not let go on purpose. They are
 			// forgotten without a release: Alt+Tab must not open the menu bar, nor Space held
 			// on a button press it.
-			Input.reset();
+			Input.reset(canvas);
 			this.#buttons = 0;
+			this.#captured = null;
 			canvas.redraw();
 		});
 

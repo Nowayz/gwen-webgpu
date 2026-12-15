@@ -162,6 +162,10 @@ export class WindowControl extends ResizableControl {
 	get title() { return this._title.text; }
 	set title(text) { this._title.text = text; }
 
+	// Route padding to `_innerPanel` so `window.padding = ...` pads the content area without pushing the title bar down.
+	get padding() { return this._innerPanel ? this._innerPanel.padding : super.padding; }
+	set padding(p) { if (this._innerPanel) this._innerPanel.padding = p; else super.padding = p; }
+
 	get closable() { return !this._closeButton.hidden; }
 	set closable(b) { this._closeButton.hidden = !b; }
 

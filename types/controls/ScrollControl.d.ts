@@ -76,6 +76,8 @@ export declare class ScrollControl extends Base {
     onChildRemoved(child: any): void;
     onBoundsChanged(ox: any, oy: any, ow: any, oh: any): void;
     layout(skin: any): void;
+    /** @protected Clips scrolled content to the viewport so it never bleeds behind semi-transparent scroll bars. */
+    protected _renderChildren(skin: any): void;
     /**
      * @param delta vertical wheel movement, 120 per notch, positive towards the top
      * @param deltaX horizontal movement (trackpads, tilting wheels, Shift+wheel), positive towards the left

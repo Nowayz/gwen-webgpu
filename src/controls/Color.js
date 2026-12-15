@@ -49,9 +49,15 @@ export class ColorLerpBox extends Base {
 	get capturesTouchDrag() { return this._depressed; }
 	onCaptureLost() { this._depressed = false; }
 	onMouseClickLeft(x, y, down) {
-		this._depressed = down;
-		State.mouseFocus = down ? this : null;
-		this.onMouseMoved(x, y);
+		if (down) {
+			this._depressed = true;
+			State.mouseFocus = this;
+			this.onMouseMoved(x, y);
+		} else {
+			if (!this._depressed) return;
+			this._depressed = false;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+		}
 	}
 
 	render(skin) {
@@ -96,9 +102,15 @@ export class ColorSlider extends Base {
 	get capturesTouchDrag() { return this._depressed; }
 	onCaptureLost() { this._depressed = false; }
 	onMouseClickLeft(x, y, down) {
-		this._depressed = down;
-		State.mouseFocus = down ? this : null;
-		this.onMouseMoved(x, y);
+		if (down) {
+			this._depressed = true;
+			State.mouseFocus = this;
+			this.onMouseMoved(x, y);
+		} else {
+			if (!this._depressed) return;
+			this._depressed = false;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+		}
 	}
 
 	render(skin) {

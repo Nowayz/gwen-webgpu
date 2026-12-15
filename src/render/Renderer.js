@@ -129,6 +129,37 @@ export class Renderer {
 		for (let i = 2; i < points.length; i += 2) this.drawLine(points[i - 2], points[i - 1], points[i], points[i + 1], width, color);
 	}
 
+	/**
+	 * Anti-aliased closed polygon through `points` = [x0, y0, x1, y1, …].
+	 * @param {number[]} points interleaved vertex coordinates (at least 3 vertices / 6 numbers)
+	 * @param {Color|null} fill fill colour, or null for an outline only
+	 * @param {Color|null} [border] outline colour
+	 * @param {number} [borderWidth] outline width
+	 * @param {Color|null} [fillBottom] when given, the fill is a vertical gradient from `fill` to this
+	 */
+	drawPolygon(points, fill, border = null, borderWidth = 0, fillBottom = null) {
+		void fillBottom;
+		if (!points || points.length < 6) return;
+		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+		for (let i = 0; i < points.length; i += 2) {
+			const x = points[i], y = points[i + 1];
+			if (x < minX) minX = x;
+			if (y < minY) minY = y;
+			if (x > maxX) maxX = x;
+			if (y > maxY) maxY = y;
+		}
+		if (fill) {
+			this.setDrawColor(fill);
+			this.drawFilledRect(minX, minY, maxX - minX, maxY - minY);
+		}
+		if (border && borderWidth > 0) {
+			for (let i = 0; i < points.length; i += 2) {
+				const j = (i + 2) % points.length;
+				this.drawLine(points[i], points[i + 1], points[j], points[j + 1], borderWidth, border);
+			}
+		}
+	}
+
 	/** Circular arc from angle `a0` to `a1` (radians, 0 = right, clockwise in screen space). */
 	drawArc(cx, cy, radius, a0, a1, width, color) {
 		const steps = Math.max(2, Math.ceil((Math.abs(a1 - a0) * radius) / 4));

@@ -58,6 +58,7 @@ export declare class SpinBox extends TextBox {
     _shownPrec: any;
     _shownStep: number;
     _shownUnit: string;
+    _spinUp: SpinButton;
     constructor(parent: any, name: any);
     get value(): number;
     set value(v: number);
@@ -75,6 +76,7 @@ export declare class SpinBox extends TextBox {
     /** Adds small up/down buttons on the right. */
     set showButtons(b: boolean);
     get showButtons(): boolean;
+    layout(skin: any): void;
     format(v: any): string;
     onKeyUp(down: any): boolean;
     onKeyDown(down: any): boolean;
@@ -91,6 +93,11 @@ export declare class SpinBox extends TextBox {
     onMouseDoubleClickLeft(x: any, y: any): void;
     onMouseMoved(x: any, y: any): void;
     onCaptureLost(): void;
+}
+declare class SpinButton extends Button {
+    up: any;
+    constructor(parent: any, up: any);
+    render(skin: any): void;
 }
 /**
  * A rotary control. Drag up/down (or sideways) to turn it, use the wheel or
@@ -135,6 +142,7 @@ export declare class Knob extends Base {
     onKeyEnd(down: any): boolean;
 }
 declare class SplitArrow extends Button {
+    get isMenuComponent(): any;
     render(skin: any): void;
 }
 /**
@@ -151,7 +159,6 @@ export declare class SplitButton extends Base {
     get text(): string;
     set text(t: string);
     get button(): Button;
-    get isMenuComponent(): any;
     /** The drop-down menu, created on first use; add items to it. */
     get menu(): Menu;
     get isMenuOpen(): boolean;

@@ -9,12 +9,13 @@ class CategoryButton extends Button {
 	constructor(parent) {
 		super(parent);
 		this.alt = false;
+		this.ellipsis = true;
 		this.alignment = Pos.Left | Pos.CenterV;
 	}
 
 	get #colours() {
 		const set = this.skin.colors.category[this.alt ? 'lineAlt' : 'line'];
-		const selected = this._depressed || this._toggleState;
+		const selected = this.isArmed || this._toggleState;
 		return selected ? [set.buttonSelected, set.textSelected] : this.isHovered ? [set.buttonHover, set.textHover] : [set.button, set.text];
 	}
 
@@ -34,11 +35,12 @@ class CategoryHeaderButton extends Button {
 		super(parent);
 		this.shouldDrawBackground = false;
 		this.isToggle = true;
+		this.ellipsis = true;
 		this.alignment = Pos.Center;
 	}
 	updateColours() {
 		const c = this.skin.colors.category;
-		this.textColor = this._depressed || this._toggleState ? c.headerClosed : c.header;
+		this.textColor = this.isArmed || this._toggleState ? c.headerClosed : c.header;
 	}
 }
 
@@ -107,6 +109,7 @@ export class CollapsibleList extends ScrollControl {
 		this.onSelection = new Event();
 		this.setScroll(false, true);
 		this.autoHideBars = true;
+		this.frame = 1;
 	}
 
 	// Categories are docked, yet the list still has to scroll when they outgrow it.
@@ -128,7 +131,7 @@ export class CollapsibleList extends ScrollControl {
 		}
 		category.setParent(this);
 		category.dock = Pos.Top;
-		category.margin = [1, 0, 1, 1];
+		category.margin = [2, 1, 3, 2];
 		category.list = this;
 		category.onSelection.add(() => this.onSelection.call(this, { control: category.selected }), this);
 		return category;

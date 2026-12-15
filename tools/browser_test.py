@@ -538,14 +538,18 @@ async def main():
             check("nor has its sheet", await ev(most) == 0, str(await ev(most)))
             # Text in the gray skin can be read: measured in a frame, the darkest and the lightest pixel of a
             # category header and of a list entry, an alternate entry and the selected one.
-            weak = await ev("""(async () => { const url = await snap(), img = new Image(); img.src = url; await img.decode();
-                const c = new OffscreenCanvas(img.width, img.height).getContext('2d'); c.drawImage(img, 0, 0); const k = img.width / canvas.width;
+            weak = await ev("""(async () => {
                 const light = v => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
                 const named = n => find(app.list, c => c.name === n), out = {};
                 for (const [name, e] of [['header', find(app.list, c => c.text === 'Basic')], ['entry', named('Button')], ['alternate entry', named('Label')], ['selected entry', named('Tree View')]]) {
+                    e.scrollIntoView(); canvas.doThink();
+                    const url = await snap(), img = new Image(); img.src = url; await img.decode();
+                    const c = new OffscreenCanvas(img.width, img.height).getContext('2d'); c.drawImage(img, 0, 0); const k = img.width / canvas.width;
                     const p = e.localPosToCanvas(0, 0), d = c.getImageData(Math.round(p.x * k) + 2, Math.round(p.y * k) + 2, Math.round(e.width * k) - 4, Math.round(e.height * k) - 4).data;
                     let lo = 255, hi = 0; for (let i = 0; i < d.length; i += 4) { lo = Math.min(lo, d[i]); hi = Math.max(hi, d[i]); }
-                    out[name] = +((light(hi) + 0.05) / (light(lo) + 0.05)).toFixed(1); }
+                    out[name] = +((light(hi) + 0.05) / (light(lo) + 0.05)).toFixed(1);
+                }
+                find(app.list, c => c.text === 'Basic').scrollIntoView(); canvas.doThink();
                 return out; })()""")
             check("text in the gray skin stands out from what it is written on (contrast of 4 or more)", all(v >= 4 for v in weak.values()), str(weak))
             await ev("setSkin('textured'); app.statusBar.show()"); await pg.wait_for_timeout(200)
@@ -570,12 +574,75 @@ async def main():
             await ev("setSkin('dark'); app.select('Data Grid')"); await pg.wait_for_timeout(300)
             flat_stats = await ev("renderer.stats")
             check("FlatSkin Data Grid frame renders exclusively through OpenSlug", flat_stats["slugDrawCalls"] > 0 and flat_stats["slugDrawCalls"] == flat_stats["drawCalls"], str(flat_stats))
-            check("WebGPURenderer configures an -srgb view format with backdrop-aware perceptual weight", await ev("renderer.format.endsWith('-srgb') && renderer.openSlug.linearVertexColor && renderer.openSlug.weightMode === 'backdrop'"), str(await ev("[renderer.format, renderer.openSlug.linearVertexColor, renderer.openSlug.weightMode]")))
-            check("OpenSlug text enables Super sampling and backdrop-aware Weight on linear-srgb targets", (flat_stats["slugShaderFlags"] & 0x03) == 0x03 and flat_stats["backdropCopies"] >= 1, str(flat_stats))
-            # Verify overlap-safe layer scheduling: non-overlapping controls coalesce into 1 backdrop copy,
-            # while a floating overlay above text creates a separate backdrop layer in strict painter's order.
+            check("spatial batching coalesces FlatSkin Data Grid into minimal draw calls", flat_stats["drawCalls"] <= 4, str(flat_stats))
+            check("WebGPURenderer configures an -srgb view format with Super and Weight disabled by default", await ev("renderer.format.endsWith('-srgb') && renderer.openSlug.linearVertexColor && renderer.slugWeight === false && renderer.slugSupersample === false"), str(await ev("[renderer.format, renderer.openSlug.linearVertexColor, renderer.slugWeight, renderer.slugSupersample]")))
+            check("OpenSlug text disables Super sampling and optical Weight by default", (flat_stats["slugShaderFlags"] & 0x03) == 0 and flat_stats["backdropCopies"] == 0, str(flat_stats))
+            # Verify painter's-order-preserving spatial batching with overlapping shapes, quads, and text,
+            # plus replay invalidation when toggling slugWeight.
+            batch_order = await ev("""(async () => {
+                const d = renderer.device, W = 256, H = 128;
+                const fmt = renderer.format.endsWith('-srgb') ? 'rgba8unorm-srgb' : 'rgba8unorm';
+                const tex = d.createTexture({ size: [W, H], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+                const font = canvas.skin.defaultFont;
+                const prevScale = renderer.scale, prevPr = renderer.pixelRatio;
+                renderer.scale = 1; renderer.pixelRatio = 1;
+                renderer.output = { view: tex.createView(), texture: tex, width: W, height: H, format: fmt, clearColor: { r: 0, g: 0, b: 0, a: 1 } };
+                renderer.begin();
+                renderer.setRenderOffset(0, 0);
+                renderer.setClipRegion(0, 0, W, H);
+                // Layer 0: panel background (blue) + 4 non-overlapping buttons (shape + text interleaved)
+                renderer.drawRoundedRect(0, 0, W, H, 0, new G.Color(20, 40, 80, 255));
+                for (let k = 0; k < 4; k++) {
+                    const bx = 8 + k * 60;
+                    renderer.drawRoundedRect(bx, 8, 52, 28, 4, new G.Color(60, 70, 90, 255), new G.Color(120, 140, 170, 255), 1);
+                    renderer.setDrawColor(new G.Color(255, 255, 255, 255));
+                    renderer.renderText(font, bx + 6, 15, 'B' + k);
+                }
+                // 4-corner bilinear quad (green-tinted) over panel, then a red crosshair shape ON TOP of the quad
+                renderer.drawGradientRect(12, 48, 80, 64, new G.Color(0, 220, 0, 255), new G.Color(0, 220, 40, 255), new G.Color(0, 180, 0, 255), new G.Color(0, 180, 40, 255));
+                renderer.setDrawColor(new G.Color(240, 20, 20, 255));
+                renderer.drawFilledRect(44, 72, 16, 16);
+                // Floating opaque yellow modal overlapping button B0's text, with dark text on top
+                renderer.drawRoundedRect(6, 6, 56, 32, 0, new G.Color(250, 220, 30, 255));
+                renderer.setDrawColor(new G.Color(15, 15, 15, 255));
+                renderer.renderText(font, 14, 15, 'TOP');
+                renderer.end();
+                const drawCalls = renderer.stats.drawCalls;
+                renderer.output = null;
+                renderer.scale = prevScale; renderer.pixelRatio = prevPr;
+                const bpr = Math.ceil((W * 4) / 256) * 256;
+                const buf = d.createBuffer({ size: bpr * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+                const enc = d.createCommandEncoder();
+                enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr }, [W, H]);
+                d.queue.submit([enc.finish()]);
+                await buf.mapAsync(GPUMapMode.READ);
+                const data = new Uint8Array(buf.getMappedRange()).slice();
+                buf.unmap(); buf.destroy(); tex.destroy();
+                const px = (x, y) => { const o = y * bpr + x * 4; return [data[o], data[o + 1], data[o + 2]]; };
+                return {
+                    drawCalls,
+                    hsvBg: px(24, 60),        // green bilinear quad over blue panel
+                    crosshair: px(52, 80),    // red shape over green quad
+                    modalBg: px(58, 22),      // yellow modal over button B0
+                    b1Bg: px(112, 22),        // untouched button B1 background
+                };
+            })()""")
+            check(
+                "spatial batching preserves exact painter's order across overlapping shapes, quads, and text",
+                batch_order["drawCalls"] <= 6
+                and batch_order["hsvBg"][1] > 170 and batch_order["hsvBg"][0] < 40
+                and batch_order["crosshair"][0] > 200 and batch_order["crosshair"][1] < 40
+                and batch_order["modalBg"][0] > 200 and batch_order["modalBg"][1] > 180 and batch_order["modalBg"][2] < 60
+                and batch_order["b1Bg"][2] > 70,
+                str(batch_order),
+            )
+            # Verify opt-in overlap-safe backdrop layer scheduling (slugWeight = 'auto'): non-overlapping controls
+            # coalesce into 1 backdrop copy, while a floating overlay above text creates a separate backdrop layer.
             bd_layers = await ev("""(async () => {
                 const prevSkin = document.getElementById('skin').value;
+                const prevWeight = renderer.slugWeight;
+                const prevSuper = renderer.slugSupersample;
+                renderer.slugWeight = 'auto';
                 const overlay = new G.Base(canvas); overlay.setBounds(0, 0, 500, 120);
                 const bgA = new G.Base(overlay); bgA.setBounds(10, 10, 180, 32); bgA.render = s => { s.renderer.drawColor = new G.Color(47, 50, 55, 255); s.renderer.drawFilledRect(0, 0, 180, 32); };
                 const tA = new G.Label(bgA); tA.setBounds(8, 6, 160, 20); tA.text = 'Disabled :D'; tA.textColor = new G.Color(95, 99, 107, 255);
@@ -583,6 +650,7 @@ async def main():
                 const tB = new G.Label(bgB); tB.setBounds(8, 6, 160, 20); tB.text = 'Amber Warn'; tB.textColor = new G.Color(232, 163, 23, 255);
                 await snap(canvas, renderer);
                 const copiesDisjoint = renderer.stats.backdropCopies;
+                const autoFlags = renderer.stats.slugShaderFlags;
                 // Add an overlapping floating box directly over tA with its own text on top
                 const flt = new G.Base(overlay); flt.setBounds(20, 14, 140, 28); flt.render = s => { s.renderer.drawColor = new G.Color(240, 240, 240, 255); s.renderer.drawFilledRect(0, 0, 140, 28); };
                 const tFlt = new G.Label(flt); tFlt.setBounds(8, 4, 120, 20); tFlt.text = 'On Top'; tFlt.textColor = new G.Color(20, 20, 20, 255);
@@ -600,10 +668,62 @@ async def main():
                 const copiesFallback = renderer.stats.backdropCopies;
                 renderer.output = null; tex.destroy();
                 overlay.dispose();
+                renderer.slugWeight = prevWeight;
+                renderer.slugSupersample = prevSuper;
                 setSkin(prevSkin);
-                return { copiesDisjoint, copiesOverlap, copiesFallback, hasUrl: urlBd.startsWith('data:image/png') };
+                return { copiesDisjoint, copiesOverlap, copiesFallback, autoFlags, hasUrl: urlBd.startsWith('data:image/png') };
             })()""")
-            check("backdrop scheduler splits layers on text overlap and falls back cleanly without COPY_SRC texture", bd_layers["copiesDisjoint"] >= 1 and bd_layers["copiesOverlap"] >= bd_layers["copiesDisjoint"] + 1 and bd_layers["copiesFallback"] == 0 and bd_layers["hasUrl"], str(bd_layers))
+            check("opt-in backdrop scheduler splits layers on text overlap and falls back cleanly without COPY_SRC texture", (bd_layers["autoFlags"] & 0x03) == 0x01 and bd_layers["copiesDisjoint"] >= 1 and bd_layers["copiesOverlap"] >= bd_layers["copiesDisjoint"] + 1 and bd_layers["copiesFallback"] == 0 and bd_layers["hasUrl"], str(bd_layers))
+            # Verify renderer pixel snapping: fractional text x snaps identically to integer x,
+            # 1px axis-aligned drawLine stays 1px crisp (both H & V), and wide drawRoundedRect borders stay 1px crisp.
+            snap_check = await ev("""(async () => {
+                const d = renderer.device, W = 256, H = 112;
+                const fmt = renderer.format.endsWith('-srgb') ? 'rgba8unorm-srgb' : 'rgba8unorm';
+                const tex = d.createTexture({ size: [W, H], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+                const font = canvas.skin.defaultFont;
+                const prevScale = renderer.scale, prevPr = renderer.pixelRatio;
+                renderer.scale = 1; renderer.pixelRatio = 1;
+                renderer.output = { view: tex.createView(), texture: tex, width: W, height: H, format: fmt, clearColor: { r: 1, g: 1, b: 1, a: 1 } };
+                renderer.begin();
+                renderer.setRenderOffset(0, 0);
+                renderer.setClipRegion(0, 0, W, H);
+                renderer.setDrawColor(G.Colors.Black);
+                renderer.renderText(font, 10, 8, 'Abcdef');
+                renderer.renderText(font, 10.4, 28.3, 'Abcdef');
+                renderer.drawLine(10, 56, 60, 56, 1, G.Colors.Black);
+                renderer.drawLine(80, 42, 80, 72, 1, G.Colors.Black);
+                renderer.drawRoundedRect(10, 82, 220, 18, 4, G.Colors.White, G.Colors.Black, 1);
+                renderer.end();
+                renderer.output = null;
+                renderer.scale = prevScale; renderer.pixelRatio = prevPr;
+                const bpr = Math.ceil((W * 4) / 256) * 256;
+                const buf = d.createBuffer({ size: bpr * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+                const enc = d.createCommandEncoder();
+                enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr }, [W, H]);
+                d.queue.submit([enc.finish()]);
+                await buf.mapAsync(GPUMapMode.READ);
+                const px = new Uint8Array(buf.getMappedRange()).slice();
+                buf.unmap(); buf.destroy(); tex.destroy();
+                const at = (x, y) => px[y * bpr + x * 4];
+                let textDiff = 0;
+                for (let dy = 0; dy < 16; dy++) for (let dx = 0; dx < 60; dx++) {
+                    if (at(8 + dx, 6 + dy) !== at(8 + dx, 26 + dy)) textDiff++;
+                }
+                const hCol = [54, 55, 56, 57].map(y => at(35, y));
+                const vRow = [78, 79, 80, 81].map(x => at(x, 57));
+                const rrTop = [81, 82, 83].map(y => at(120, y));
+                const rrBot = [98, 99, 100].map(y => at(120, y));
+                const rrLeft = [9, 10, 11].map(x => at(x, 91));
+                const rrRight = [228, 229, 230].map(x => at(x, 91));
+                return { textDiff, hCol, vRow, rrTop, rrBot, rrLeft, rrRight };
+            })()""")
+            check("WebGPURenderer snaps fractional text origins, 1px lines, and rounded-rect borders to exact device pixels",
+                  snap_check["textDiff"] == 0
+                  and snap_check["hCol"].count(0) == 1 and snap_check["hCol"].count(255) == 3
+                  and snap_check["vRow"].count(0) == 1 and snap_check["vRow"].count(255) == 3
+                  and snap_check["rrTop"] == [255, 0, 255] and snap_check["rrBot"] == [255, 0, 255]
+                  and snap_check["rrLeft"] == [255, 0, 255] and snap_check["rrRight"] == [255, 0, 255],
+                  str(snap_check))
             await ev("setSkin('textured'); app.select('Button')"); await pg.wait_for_timeout(200)
 
             # --- a second, independent top-level canvas
@@ -661,10 +781,38 @@ async def main():
 
             check("no page errors", not errors, "; ".join(errors[:5]))
             await b.close()
+            await theme_editor_check(p, base)
             await fractional_pixel_ratio(p, base)
             await three_overlay(p, base)
     print(f"\n{len(fails)} failed" if fails else "\nall passed")
     sys.exit(1 if fails else 0)
+
+async def theme_editor_check(p, base):
+    """Theme Studio batches into minimal draw calls and invalidates replay when slugWeight toggles."""
+    b = await p.chromium.launch(executable_path=CHROME, headless=True, args=ARGS)
+    pg = await (await b.new_context(viewport={"width": 1280, "height": 800})).new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    await pg.goto(base + "/demo/theme-editor.html")
+    await pg.wait_for_function("globalThis.ready || globalThis.startupError", timeout=60000)
+    check("Theme Studio starts cleanly", await pg.evaluate("!!globalThis.ready"), str(await pg.evaluate("String(globalThis.startupError)")))
+    await pg.wait_for_timeout(200)
+    res = await pg.evaluate("""(() => {
+        canvas.redraw(); host.frame();
+        const baseStats = { ...renderer.stats };
+        // Toggling slugWeight must invalidate replay immediately on the next frame
+        renderer.slugWeight = 'auto';
+        canvas.redraw(); host.frame();
+        const autoStats = { ...renderer.stats };
+        renderer.slugWeight = false;
+        canvas.redraw(); host.frame();
+        const offStats = { ...renderer.stats };
+        return { baseStats, autoStats, offStats };
+    })()""")
+    check("Theme Studio coalesces into minimal draw calls", 1 <= res["baseStats"]["drawCalls"] <= 16 and res["baseStats"]["slugVertices"] > 1000, str(res["baseStats"]))
+    check("toggling slugWeight invalidates replay and engages backdrop compositing", (res["autoStats"]["slugShaderFlags"] & 0x01) == 1 and res["autoStats"]["backdropCopies"] >= 1 and res["autoStats"]["drawCalls"] <= 16 and (res["offStats"]["slugShaderFlags"] & 0x01) == 0 and res["offStats"]["backdropCopies"] == 0, str((res["autoStats"], res["offStats"])))
+    check("no page errors in Theme Studio", not errors, "; ".join(errors[:3]))
+    await b.close()
 
 async def fractional_pixel_ratio(p, base):
     """At a fractional device pixel ratio the backing store matches the device pixels and the GUI's ratio stays put."""
@@ -700,7 +848,8 @@ async def three_overlay(p, base):
     check("three.js demo starts", await pg.evaluate("!!globalThis.ready"), str(await pg.evaluate("String(globalThis.startupError)")))
     await pg.wait_for_timeout(500)
     check("GUI and three.js share one GPUDevice", await pg.evaluate("gui.renderer.device === renderer.backend.device"))
-    check("three.js overlay uses an -srgb view with backdrop-aware perceptual GUI blending", await pg.evaluate("gui.renderer.format.endsWith('-srgb') && gui.renderer.openSlug.weightMode === 'backdrop' && gui.renderer.stats.backdropCopies >= 1"), str(await pg.evaluate("[gui.renderer.format, gui.renderer.openSlug.weightMode, gui.renderer.stats.backdropCopies]")))
+    check("three.js overlay uses an -srgb view with Super and Weight disabled by default", await pg.evaluate("gui.renderer.format.endsWith('-srgb') && gui.renderer.openSlug.linearVertexColor && (gui.renderer.stats.slugShaderFlags & 0x03) === 0 && gui.renderer.stats.backdropCopies === 0"), str(await pg.evaluate("[gui.renderer.format, gui.renderer.openSlug.linearVertexColor, gui.renderer.stats.slugShaderFlags, gui.renderer.stats.backdropCopies]")))
+    check("three.js overlay coalesces into minimal draw calls", await pg.evaluate("gui.renderer.stats.drawCalls >= 1 && gui.renderer.stats.drawCalls <= 12"), str(await pg.evaluate("gui.renderer.stats")))
     before = await pg.evaluate("camera.position.toArray()")
     await pg.mouse.move(650, 300); await pg.mouse.down(); await pg.mouse.move(760, 330, steps=6); await pg.mouse.up(); await pg.wait_for_timeout(200)
     check("dragging over the scene reaches OrbitControls", await pg.evaluate("camera.position.toArray()") != before)

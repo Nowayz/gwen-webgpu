@@ -48,22 +48,35 @@ export class ThreeOverlay {
 		let format = baseFormat;
 		const srgbFormat = resolveSRGBFormat(baseFormat);
 		const ctx = backend.context;
+		let restoreConfigure = null;
 		if (ctx && srgbFormat !== baseFormat) {
-			const prev = ctx.getConfiguration?.();
-			if (prev) {
-				const viewFormats = prev.viewFormats ? [...new Set([...prev.viewFormats, srgbFormat])] : [srgbFormat];
-				const usage = (prev.usage ?? GPUTextureUsage.RENDER_ATTACHMENT) | GPUTextureUsage.COPY_SRC;
+			const origConfigure = ctx.configure.bind(ctx);
+			const configureWithSRGB = (cfg) => {
+				const base = cfg.format ?? baseFormat;
+				const targetSrgb = resolveSRGBFormat(base);
+				if (targetSrgb === base) { origConfigure(cfg); return base; }
+				const viewFormats = cfg.viewFormats ? [...new Set([...cfg.viewFormats, targetSrgb])] : [targetSrgb];
+				const usage = (cfg.usage ?? GPUTextureUsage.RENDER_ATTACHMENT) | GPUTextureUsage.COPY_SRC;
 				try {
-					ctx.configure({ ...prev, device, format: prev.format ?? baseFormat, viewFormats, usage });
-					format = srgbFormat;
+					origConfigure({ ...cfg, device: cfg.device ?? device, format: base, viewFormats, usage });
+					return targetSrgb;
 				} catch {
 					try {
-						ctx.configure({ ...prev, device, format: prev.format ?? baseFormat, viewFormats });
-						format = srgbFormat;
+						origConfigure({ ...cfg, device: cfg.device ?? device, format: base, viewFormats });
+						return targetSrgb;
 					} catch {
-						format = baseFormat;
+						origConfigure(cfg);
+						return base;
 					}
 				}
+			};
+			const prev = ctx.getConfiguration?.();
+			if (prev) format = configureWithSRGB(prev);
+			// Three.js re-calls context.configure() on resize/DPR changes without our viewFormats/COPY_SRC;
+			// preserve them so subsequent frames keep -srgb views without GPUValidationError.
+			if (format === srgbFormat) {
+				ctx.configure = (cfg) => { configureWithSRGB(cfg); };
+				restoreConfigure = () => { ctx.configure = origConfigure; };
 			}
 		}
 		const renderer = new WebGPURenderer(device, { format, slugWeight, slugSupersample });
@@ -81,16 +94,17 @@ export class ThreeOverlay {
 		const canvas = new Canvas(await skin(renderer));
 		canvas.scale = scale;
 		const host = new DomHost(threeRenderer.domElement, canvas, { autoStart: false, autoResize: false, passThrough, alwaysRedraw: true });
-		return new ThreeOverlay(threeRenderer, renderer, canvas, host);
+		return new ThreeOverlay(threeRenderer, renderer, canvas, host, restoreConfigure);
 	}
 
-	constructor(threeRenderer, renderer, canvas, host) {
+	constructor(threeRenderer, renderer, canvas, host, restoreConfigure = null) {
 		this.three = threeRenderer;
 		/** The GWEN renderer, sharing three's device. */
 		this.renderer = renderer;
 		/** The GWEN canvas: parent your controls to it. */
 		this.canvas = canvas;
 		this.host = host;
+		this._restoreConfigure = restoreConfigure;
 		this._size = '';
 		this.#fit();
 	}
@@ -115,7 +129,11 @@ export class ThreeOverlay {
 		canvas.doThink();
 		if (this.renderer.deviceLost) return;
 		const texture = context.getCurrentTexture();
-		const format = this.renderer.format;
+		let format = this.renderer.format;
+		if (format !== texture.format) {
+			const cfg = context.getConfiguration?.();
+			if (cfg && (!cfg.viewFormats || !cfg.viewFormats.includes(format))) format = texture.format;
+		}
 		const view = format !== texture.format ? texture.createView({ format }) : texture.createView();
 		this.renderer.output = { view, texture, width: texture.width, height: texture.height, format, clearColor: null };
 		try {
@@ -127,6 +145,8 @@ export class ThreeOverlay {
 
 	/** Removes the GUI's listeners and GPU resources (three's are left alone). */
 	dispose() {
+		this._restoreConfigure?.();
+		this._restoreConfigure = null;
 		this.host.dispose();
 		this.canvas.dispose();
 		this.renderer.destroy();

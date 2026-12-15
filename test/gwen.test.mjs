@@ -190,19 +190,19 @@ test('tab cycles through tabable controls in layout order', () => {
 
 test('word wrap splits on spaces, honours newlines, and lines add up to the text', () => {
 	const l = new G.Label(canvas).set({ wrap: true });
-	l.setBounds(0, 0, 100, 200);   // null renderer: 11px font => 4.4px per character => 22 characters per line
+	l.setBounds(0, 0, 100, 200);   // null renderer: 12px font => 4.8px per character => 20 characters per line
 	l.text = 'alpha beta gamma delta epsilon\nzeta averyveryverylongwordthatmustbebrokensomewhere';
 	settle();
 	const lines = l._text._lines.map(t => t.text);
 	assert.equal(lines.join(''), l.text);
 	assert.ok(lines.length >= 4);
-	assert.ok(lines.every(s => s.length <= 23), JSON.stringify(lines));
+	assert.ok(lines.every(s => s.length <= 21), JSON.stringify(lines));
 	assert.ok(lines.find(s => s.endsWith('\n')).endsWith('epsilon\n'));
-	assert.equal(l._text.height, lines.length * 11);
+	assert.equal(l._text.height, lines.length * 12);
 	// caret geometry maps indices onto lines
 	const at = l._text.getCharacterPosition(lines[0].length);
-	assert.deepEqual([at.x, at.y], [0, 11]);
-	assert.equal(l._text.getClosestCharacter(0, 12), lines[0].length);
+	assert.deepEqual([at.x, at.y], [0, 12]);
+	assert.equal(l._text.getClosestCharacter(0, 13), lines[0].length);
 });
 
 test('multiline text box: return inserts a line, up/down keep the column', () => {
@@ -442,7 +442,7 @@ test('collapsible list: one selection across categories, collapsing shrinks', ()
 	const open = c1.height;
 	c1.collapsed = true; settle();
 	assert.ok(c1.height < open);
-	assert.equal(c2.y, c1.y + c1.height + 1);
+	assert.equal(c2.y, c1.y + c1.height + c1.margin.bottom + c2.margin.top);
 });
 
 test('cross splitter and fixed splitters lay their panels out', () => {

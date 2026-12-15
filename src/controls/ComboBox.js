@@ -16,7 +16,7 @@ class DownArrow extends Base {
 	render(skin) {
 		const c = this._combo;
 		if (!c.shouldDrawBackground) skin.drawComboDownArrow(this, false, false, false, c.disabled);
-		else skin.drawComboDownArrow(this, c.isHovered, c.isDepressed, c.isMenuOpen, c.disabled);
+		else skin.drawComboDownArrow(this, c.isHovered, c.isArmed, c.isMenuOpen, c.disabled);
 	}
 }
 
@@ -41,17 +41,18 @@ export class ComboBox extends Button {
 
 		this.alignment = Pos.Left | Pos.CenterV;
 		this.text = '';
-		this.set({ margin: [3, 0, 0, 0] });
+		this.set({ textPadding: [5, 0, 22, 0] });
+		this.ellipsis = true;
 		this.tabable = true;
 		this.keyboardInputEnabled = true;
 	}
 
-	get isMenuComponent() { return true; }
+	get isMenuComponent() { return this.isMenuOpen || super.isMenuComponent; }
 	get isMenuOpen() { return !!this._menu && !this._menu.hidden; }
 	renderFocus(_skin) {}
 
 	render(skin) {
-		if (this.shouldDrawBackground) skin.drawComboBox(this, this._depressed, this.isMenuOpen);
+		if (this.shouldDrawBackground) skin.drawComboBox(this, this.isArmed, this.isMenuOpen);
 	}
 
 	layout(skin) {
@@ -60,7 +61,7 @@ export class ComboBox extends Button {
 	}
 
 	updateColours() {
-		if (!this.shouldDrawBackground) this.textColor = this.skin.colors.button.normal;
+		if (!this.shouldDrawBackground) this.textColor = this.disabled ? this.skin.colors.button.disabled : this.skin.colors.button.normal;
 		else super.updateColours();
 	}
 

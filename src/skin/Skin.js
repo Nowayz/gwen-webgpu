@@ -96,7 +96,7 @@ export class Skin {
 	/** @param {import('../render/Renderer.js').Renderer} renderer */
 	constructor(renderer) {
 		this.renderer = renderer;
-		this.defaultFont = new Font('Ubuntu', 10);
+		this.defaultFont = new Font('Ubuntu', 12);
 		/** The font family of monoFont. */
 		this.monoFace = 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace';
 		this._monoFont = null;
@@ -119,7 +119,7 @@ export class Skin {
 		return this._monoFont;
 	}
 
-	setDefaultFont(facename, size = 10) {
+	setDefaultFont(facename, size = 12) {
 		this.defaultFont.facename = facename;
 		this.defaultFont.size = size;
 		this.revision++;
@@ -237,12 +237,23 @@ export class Skin {
 		r.drawFilledRect(b.x, b.y, b.w, b.h);
 	}
 
+	/** Emits a solid rectangle at exact integer device-pixel bounds [dx0, dy0, dx1, dy1]. */
+	#dFill(dx0, dy0, dx1, dy1) {
+		if (dx1 <= dx0 || dy1 <= dy0) return;
+		const r = this.renderer, inv = 1 / ((r.scale * r.pixelRatio) || 1);
+		r.drawFilledRect(dx0 * inv - r.offsetX, dy0 * inv - r.offsetY, (dx1 - dx0) * inv, (dy1 - dy0) * inv);
+	}
+
 	drawTreeNode(_control, open, _selected, labelHeight, _labelWidth, halfWay, lastBranch, isRoot) {
-		const r = this.renderer;
+		const r = this.renderer, f = (r.scale * r.pixelRatio) || 1, BW = Math.max(1, Math.round(f));
 		r.setDrawColor(this.colors.tree.lines);
-		if (!isRoot) r.drawFilledRect(8, halfWay, 16 - 9, 1);
+		if (!isRoot) {
+			const y = Math.round((halfWay + r.offsetY) * f);
+			this.#dFill(Math.round((8 + r.offsetX) * f), y, Math.round((15 + r.offsetX) * f), y + BW);
+		}
 		if (!open) return;
-		r.drawFilledRect(14 + 7, labelHeight + 1, 1, lastBranch + halfWay - labelHeight);
+		const x = Math.round((21 + r.offsetX) * f);
+		this.#dFill(x, Math.round((labelHeight + 1 + r.offsetY) * f), x + BW, Math.round((lastBranch + halfWay + 1 + r.offsetY) * f));
 	}
 
 	drawPropertyTreeNode(control, borderLeft, borderTop) {
@@ -268,15 +279,22 @@ export class Skin {
 	 * @param t knob position, 0 (off) to 1 (on); animated by the control
 	 */
 	drawToggleSwitch(c, t, hovered, disabled) {
-		const r = this.renderer, k = this.colors;
+		const r = this.renderer, k = this.colors, f = (r.scale * r.pixelRatio) || 1, inv = 1 / f;
 		const h = Math.min(c.height, 18), w = Math.min(c.width, Math.round(h * 1.8));
 		const y = Math.round((c.height - h) / 2), rad = h / 2;
+		const X0 = Math.round(r.offsetX * f), Y0 = Math.round((y + r.offsetY) * f);
+		const X1 = Math.round((w + r.offsetX) * f), Y1 = Math.round((y + h + r.offsetY) * f);
+		const DW = X1 - X0, DH = Y1 - Y0;
 		const track = k.track.lerp(k.accent, t);
 		r.pushOpacity(disabled ? 0.45 : 1);
 		r.drawRoundedRect(0, y, w, h, rad, track, track.lerp(Colors.Black, 0.15), 1);
-		const knob = h - 4, kx = 2 + (w - knob - 4) * t;
-		r.drawShadow(kx, y + 2.5, knob, knob, knob / 2, 1.5, k.shadow);
-		r.drawCircle(kx + knob / 2, y + h / 2, knob / 2, hovered ? k.surfaceHover : k.surface);
+		const pad = Math.max(2, Math.round(2 * f));
+		const DK = Math.max(2, DH - pad * 2);
+		const dkx0 = X0 + pad + (DW - DK - pad * 2) * t;
+		const dcx = dkx0 + DK * 0.5, dcy = Y0 + pad + DK * 0.5;
+		const lk = DK * inv;
+		r.drawShadow(dkx0 * inv - r.offsetX, (Y0 + pad) * inv - r.offsetY + 0.5, lk, lk, lk * 0.5, 1.5, k.shadow);
+		r.drawCircle(dcx * inv - r.offsetX, dcy * inv - r.offsetY, DK * 0.5 * inv, hovered ? k.surfaceHover : k.surface);
 		r.popOpacity();
 	}
 
@@ -286,8 +304,13 @@ export class Skin {
 	 * @param fraction value position, 0 to 1
 	 */
 	drawKnob(c, fraction, hovered, depressed, disabled) {
-		const r = this.renderer, k = this.colors;
-		const size = Math.min(c.width, c.height), cx = c.width / 2, cy = c.height / 2;
+		const r = this.renderer, k = this.colors, f = (r.scale * r.pixelRatio) || 1, inv = 1 / f;
+		const X0 = Math.round(r.offsetX * f), Y0 = Math.round(r.offsetY * f);
+		const X1 = Math.round((c.width + r.offsetX) * f), Y1 = Math.round((c.height + r.offsetY) * f);
+		const DW = X1 - X0, DH = Y1 - Y0, D = Math.min(DW, DH);
+		const dcx = X0 + ((DW - D) >> 1) + D * 0.5, dcy = Y0 + ((DH - D) >> 1) + D * 0.5;
+		const cx = dcx * inv - r.offsetX, cy = dcy * inv - r.offsetY;
+		const size = D * inv;
 		const ring = Math.max(2, size * 0.09), radius = size / 2 - ring / 2 - 1;
 		const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25, a = a0 + (a1 - a0) * fraction;
 		r.pushOpacity(disabled ? 0.45 : 1);
@@ -327,22 +350,31 @@ export class Skin {
 	 */
 	drawColumnHeader(c, hovered, depressed, sort) {
 		const r = this.renderer, k = this.colors, w = c.width, h = c.height;
+		const f = (r.scale * r.pixelRatio) || 1, BW = Math.max(1, Math.round(f));
+		const X0 = Math.round(r.offsetX * f), Y0 = Math.round(r.offsetY * f);
+		const X1 = Math.round((w + r.offsetX) * f), Y1 = Math.round((h + r.offsetY) * f);
 		const top = depressed ? k.surfaceDown : hovered ? k.surfaceHover : k.surface;
 		const bottom = top.lerp(k.surfaceDown, 0.5);
 		r.drawGradientRect(0, 0, w, h, top, top, bottom, bottom);
 		r.setDrawColor(k.border.withAlpha(110));
-		r.drawFilledRect(w - 1, 3, 1, h - 6);
-		r.drawFilledRect(0, h - 1, w, 1);
+		const pad = Math.round(3 * f);
+		if (Y1 - Y0 > pad * 2) this.#dFill(Math.max(X0, X1 - BW), Y0 + pad, X1, Y1 - pad);
+		this.#dFill(X0, Math.max(Y0, Y1 - BW), X1, Y1);
 		if (sort) this.drawChevron(w - 12, h / 2, 7, sort > 0 ? 'up' : 'down', k.textDim);
 	}
 
 	/** Draws one day cell of a calendar. */
 	drawCalendarDay(c, selected, today, inMonth, hovered) {
-		const r = this.renderer, k = this.colors, w = c.width, h = c.height;
-		const s = Math.min(w, h) - 2, x = (w - s) / 2, y = (h - s) / 2;
-		if (selected) r.drawRoundedRect(x, y, s, s, s / 2, k.accent);
-		else if (hovered) r.drawRoundedRect(x, y, s, s, s / 2, k.accent.withAlpha(50));
-		if (today && !selected) r.drawRoundedRect(x, y, s, s, s / 2, null, inMonth ? k.accent : k.textDim, 1);
+		const r = this.renderer, k = this.colors, f = (r.scale * r.pixelRatio) || 1, inv = 1 / f, BW = Math.max(1, Math.round(f));
+		const X0 = Math.round(r.offsetX * f), Y0 = Math.round(r.offsetY * f);
+		const X1 = Math.round((c.width + r.offsetX) * f), Y1 = Math.round((c.height + r.offsetY) * f);
+		const DW = X1 - X0, DH = Y1 - Y0;
+		const D = Math.max(2, Math.min(DW, DH) - 2 * BW);
+		const dcx = X0 + ((DW - D) >> 1) + D * 0.5, dcy = Y0 + ((DH - D) >> 1) + D * 0.5, dr = D * 0.5 * inv;
+		const cx = dcx * inv - r.offsetX, cy = dcy * inv - r.offsetY;
+		if (selected) r.drawCircle(cx, cy, dr, k.accent);
+		else if (hovered) r.drawCircle(cx, cy, dr, k.accent.withAlpha(50));
+		if (today && !selected) r.drawCircle(cx, cy, dr, null, inMonth ? k.accent : k.textDim, 1);
 	}
 
 	/**
@@ -362,11 +394,20 @@ export class Skin {
 	/** Background and grid of a plot, histogram or curve editor; `grid` is [xLines, yLines] in 0..1. */
 	drawGraph(c, gridX = [], gridY = []) {
 		const r = this.renderer, g = this.colors.graph, w = c.width, h = c.height;
+		const f = (r.scale * r.pixelRatio) || 1, BW = Math.max(1, Math.round(f));
+		const X0 = Math.round(r.offsetX * f), Y0 = Math.round(r.offsetY * f);
+		const X1 = Math.round((w + r.offsetX) * f), Y1 = Math.round((h + r.offsetY) * f);
 		r.setDrawColor(g.background);
-		r.drawFilledRect(0, 0, w, h);
+		this.#dFill(X0, Y0, X1, Y1);
 		r.setDrawColor(g.grid);
-		for (const x of gridX) r.drawFilledRect(Math.round(x * (w - 1)), 0, 1, h);
-		for (const y of gridY) r.drawFilledRect(0, Math.round(y * (h - 1)), w, 1);
+		for (const x of gridX) {
+			const gx = Math.round((Math.round(x * (w - 1)) + r.offsetX) * f);
+			this.#dFill(gx, Y0, gx + BW, Y1);
+		}
+		for (const y of gridY) {
+			const gy = Math.round((Math.round(y * (h - 1)) + r.offsetY) * f);
+			this.#dFill(X0, gy, X1, gy + BW);
+		}
 		r.setDrawColor(this.colors.border);
 		r.drawLinedRect(0, 0, w, h);
 	}
@@ -389,31 +430,37 @@ export class Skin {
 
 	// --- symbols -------------------------------------------------------------------------------
 
+	/** Snaps a symbol centre to the device half-pixel symmetry grid so strokes stay balanced. */
+	#snapSymbol(x, y) {
+		const r = this.renderer, k = r.scale * r.pixelRatio * 2;
+		return [Math.round((x + r.offsetX) * k) / k - r.offsetX, Math.round((y + r.offsetY) * k) / k - r.offsetY];
+	}
+
 	/** Anti-aliased chevron centred on (x, y). dir: 'up' | 'down' | 'left' | 'right'. */
 	drawChevron(x, y, size, dir, color, width = 1.5) {
-		const r = this.renderer, s = size / 2, q = size / 4;
+		const r = this.renderer, [cx, cy] = this.#snapSymbol(x, y), s = size / 2, q = size / 4;
 		const pts = {
-			down: [x - s, y - q, x, y + q, x + s, y - q],
-			up: [x - s, y + q, x, y - q, x + s, y + q],
-			right: [x - q, y - s, x + q, y, x - q, y + s],
-			left: [x + q, y - s, x - q, y, x + q, y + s],
+			down: [cx - s, cy - q, cx, cy + q, cx + s, cy - q],
+			up: [cx - s, cy + q, cx, cy - q, cx + s, cy + q],
+			right: [cx - q, cy - s, cx + q, cy, cx - q, cy + s],
+			left: [cx + q, cy - s, cx - q, cy, cx + q, cy + s],
 		}[dir];
 		r.drawPolyline(pts, width, color);
 	}
 
 	/** × symbol centred on (x, y). */
 	drawCross(x, y, size, color, width = 1.5) {
-		const r = this.renderer, s = size / 2;
-		r.drawLine(x - s, y - s, x + s, y + s, width, color);
-		r.drawLine(x - s, y + s, x + s, y - s, width, color);
+		const r = this.renderer, [cx, cy] = this.#snapSymbol(x, y), s = size / 2;
+		r.drawLine(cx - s, cy - s, cx + s, cy + s, width, color);
+		r.drawLine(cx - s, cy + s, cx + s, cy - s, width, color);
 	}
 
 	/** Magnifying glass centred on (x, y). */
 	drawSearchIcon(x, y, size, color, width = 1.5) {
-		const r = this.renderer, rad = size * 0.32;
-		const cx = x - size * 0.1, cy = y - size * 0.1;
+		const r = this.renderer, [sx, sy] = this.#snapSymbol(x, y), rad = size * 0.32;
+		const cx = sx - size * 0.1, cy = sy - size * 0.1;
 		r.drawCircle(cx, cy, rad, null, color, width);
-		r.drawLine(cx + rad * 0.7, cy + rad * 0.7, x + size / 2, y + size / 2, width, color);
+		r.drawLine(cx + rad * 0.7, cy + rad * 0.7, sx + size / 2, sy + size / 2, width, color);
 	}
 
 	/** Check mark fitted in the square at (x, y). */

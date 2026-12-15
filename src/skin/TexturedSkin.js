@@ -57,8 +57,8 @@ class Bordered {
 		// When the rectangle is smaller than the borders, shrink the borders to fit
 		// (GWEN let them overlap).
 		const sx = Math.min(1, w / (m.left + m.right)), sy = Math.min(1, h / (m.top + m.bottom));
-		const xs = [x, x + m.left * sx, x + w - m.right * sx, x + w];
-		const ys = [y, y + m.top * sy, y + h - m.bottom * sy, y + h];
+		const xs = [x, x + Math.round(m.left * sx), x + w - Math.round(m.right * sx), x + w];
+		const ys = [y, y + Math.round(m.top * sy), y + h - Math.round(m.bottom * sy), y + h];
 		for (let row = 0, bit = 1; row < 3; row++) {
 			for (let col = 0; col < 3; col++, bit <<= 1) {
 				if (mask & bit) {
@@ -184,10 +184,44 @@ export class TexturedSkin extends Skin {
 		this._emphasis = options.emphasis ?? GRAY_EMPHASIS;
 		/** Sheet pixels per layout unit (2 for a 1024-wide sheet). */
 		this.sheetScale = texture.width / LAYOUT_SIZE;
-		this.setDefaultFont('Ubuntu', 11);
+		this.setDefaultFont('Ubuntu', 12);
 		this.#readColours();
 		this.#sliceTextures();
 		if (this.grayscale) this.#makeLegible();
+		else this.#fixHeaderContrast();
+	}
+
+	/**
+	 * `DefaultSkin.png` stores translucent white swatches for `category.header` and
+	 * `category.headerClosed` over a light sky-blue bar, giving ~1.3:1 contrast.
+	 * If a sheet's category header swatches fall below 4.5:1 against their header
+	 * sprite, replace them with high-contrast ink matched to the bar's lightness.
+	 */
+	#fixHeaderContrast() {
+		const r = this.renderer, sheet = this.texture, t = this.textures, k = this.colors;
+		const at = (sprite, top = false) => {
+			const u = sprite.us ? (sprite.us[1] + sprite.us[2]) / 2 : (sprite.u0 + sprite.u1) / 2;
+			const v = sprite.vs ? (top ? (sprite.vs[0] + sprite.vs[1]) / 2 : (sprite.vs[1] + sprite.vs[2]) / 2) : (sprite.v0 + sprite.v1) / 2;
+			return r.pixelColour(sheet, Math.floor(u * sheet.width), Math.floor(v * sheet.height), Colors.White);
+		};
+		const lum = c => {
+			const f = v => { const u = v / 255; return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4; };
+			return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+		};
+		const ratio = (fg, bg) => {
+			const a = fg.a / 255;
+			const blended = new Color(Math.round(fg.r * a + bg.r * (1 - a)), Math.round(fg.g * a + bg.g * (1 - a)), Math.round(fg.b * a + bg.b * (1 - a)));
+			const l1 = lum(blended), l2 = lum(bg);
+			return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+		};
+		const openBg = at(t.categoryList.inner, true);
+		if (ratio(k.category.header, openBg) < 4.5) {
+			k.category.header = lum(openBg) > 0.35 ? new Color(24, 52, 74) : new Color(255, 255, 255);
+		}
+		const closedBg = at(t.categoryList.header);
+		if (ratio(k.category.headerClosed, closedBg) < 4.5) {
+			k.category.headerClosed = lum(closedBg) > 0.35 ? new Color(56, 84, 104) : new Color(210, 220, 230);
+		}
 	}
 
 	/**
@@ -299,13 +333,13 @@ export class TexturedSkin extends Skin {
 			window: {
 				normal: B(0, 0, 127, 127, M(8, 32, 8, 8)), inactive: B(128, 0, 127, 127, M(8, 32, 8, 8)),
 				close: S(32, 448, 31, 31), closeHover: S(64, 448, 31, 31), closeDown: S(96, 448, 31, 31),
-				mini: S(128, 448, 31, 31), miniHover: S(160, 448, 31, 31), miniDown: S(192, 448, 31, 31),
+				mini: S(130, 448, 31, 31), miniHover: S(162, 448, 31, 31), miniDown: S(194, 448, 31, 31),
 				maxi: S(224, 448, 31, 31), maxiHover: S(256, 448, 31, 31), maxiDown: S(288, 448, 31, 31),
 				restore: S(224, 480, 31, 31), restoreHover: S(256, 480, 31, 31), restoreDown: S(288, 480, 31, 31),
 			},
 			checkbox: { active: { checked: S(448, 32, 15, 15), normal: S(464, 32, 15, 15) }, disabled: { checked: S(448, 48, 15, 15), normal: S(464, 48, 15, 15) } },
 			radioButton: { active: { checked: S(448, 64, 15, 15), normal: S(464, 64, 15, 15) }, disabled: { checked: S(448, 80, 15, 15), normal: S(464, 80, 15, 15) } },
-			textBox: { normal: B(0, 150, 127, 21, m4), focus: B(0, 172, 127, 21, m4), disabled: B(0, 193, 127, 21, m4) },
+			textBox: { normal: B(0, 150, 127, 21, m4), focus: B(0, 172, 127, 21, m4), disabled: B(0, 194, 127, 21, m4) },
 			tree: { background: B(256, 128, 127, 127, m16), plus: S(448, 96, 15, 15), minus: S(464, 96, 15, 15) },
 			progressBar: { back: B(384, 0, 31, 31, m8), front: B(416, 0, 31, 31, m8) },
 			scroller: {
@@ -361,12 +395,12 @@ export class TexturedSkin extends Skin {
 	drawMenuItem(c, submenuOpen, checked) {
 		const b = c.renderBounds;
 		if (submenuOpen || (c.isHighlighted ?? c.isHovered)) this.#draw(this.textures.menu.hover, c);
-		if (checked) this.textures.menu.check.draw(this.renderer, b.x + 4, b.y + 3, 15, 15);
+		if (checked) this.textures.menu.check.draw(this.renderer, b.x + 4, b.y + Math.trunc((b.h - 15) * 0.5), 15, 15);
 	}
 
 	drawMenuStrip(c) { this.#draw(this.textures.menu.strip, c); }
 	drawMenu(c, paddingDisabled) { this.#draw(paddingDisabled ? this.textures.menu.background : this.textures.menu.backgroundWithMargin, c); }
-	drawMenuRightArrow(c) { this.#draw(this.textures.menu.rightArrow, c); }
+	drawMenuRightArrow(c) { this.textures.menu.rightArrow.drawCenter(this.renderer, c.renderBounds); }
 
 	drawShadow(c) {
 		const b = c.renderBounds;
@@ -375,21 +409,25 @@ export class TexturedSkin extends Skin {
 
 	drawRadioButton(c, selected, _depressed) {
 		const set = this.textures.radioButton[c.disabled ? 'disabled' : 'active'];
-		this.#draw(selected ? set.checked : set.normal, c);
+		(selected ? set.checked : set.normal).drawCenter(this.renderer, c.renderBounds);
 	}
 
 	drawCheckBox(c, selected, _depressed) {
 		const set = this.textures.checkbox[c.disabled ? 'disabled' : 'active'];
-		this.#draw(selected ? set.checked : set.normal, c);
+		(selected ? set.checked : set.normal).drawCenter(this.renderer, c.renderBounds);
 	}
 
 	drawGroupBox(c, textStart, textHeight, textWidth) {
 		const b = c.renderBounds, t = this.textures.groupBox, r = this.renderer;
 		const y = b.y + Math.trunc(textHeight * 0.5), h = b.h - Math.trunc(textHeight * 0.5);
+		if (textWidth <= 0) {
+			t.draw(r, b.x, y, b.w, h, Colors.White);
+			return;
+		}
 		// Everything but the top edge, then the top edge to the right of the caption.
 		t.draw(r, b.x, y, b.w, h, Colors.White, ALL & ~0b010);
 		const skip = textStart + textWidth - 4;
-		t.draw(r, b.x + skip, y, b.w - skip, h, Colors.White, 0b010);
+		if (b.w - skip > 8) t.draw(r, b.x + skip, y, b.w - skip, h, Colors.White, 0b010);
 	}
 
 	drawTextBox(c) {
@@ -484,15 +522,15 @@ export class TexturedSkin extends Skin {
 	}
 
 	drawSlider(c, horizontal, numNotches, barSize) {
-		const b = c.renderBounds, r = this.renderer;
+		const b = c.renderBounds, r = this.renderer, half = Math.trunc(barSize * 0.5);
 		r.setDrawColor(NOTCH);
 		if (horizontal) {
-			const x = b.x + barSize * 0.5, w = b.w - barSize, y = b.y + Math.trunc(b.h * 0.5) - 1;
-			for (let i = 0; numNotches && i <= numNotches; i++) r.drawFilledRect(x + (w / numNotches) * i, y + barSize * 0.5 - 2, 1, 5);
+			const x = b.x + half, w = b.w - barSize, y = b.y + Math.trunc(b.h * 0.5) - 1;
+			for (let i = 0; numNotches && i <= numNotches; i++) r.drawFilledRect(Math.round(x + (w / numNotches) * i), y + half - 2, 1, 5);
 			r.drawFilledRect(x, y, w, 1);
 		} else {
-			const y = b.y + barSize * 0.5, h = b.h - barSize, x = b.x + Math.trunc(b.w * 0.5) - 1;
-			for (let i = 0; numNotches && i <= numNotches; i++) r.drawFilledRect(x + barSize * 0.4 - 1, y + (h / numNotches) * i, 5, 1);
+			const y = b.y + half, h = b.h - barSize, x = b.x + Math.trunc(b.w * 0.5) - 1;
+			for (let i = 0; numNotches && i <= numNotches; i++) r.drawFilledRect(x + Math.trunc(barSize * 0.4) - 1, Math.round(y + (h / numNotches) * i), 5, 1);
 			r.drawFilledRect(x, y, 1, h);
 		}
 	}
@@ -509,7 +547,7 @@ export class TexturedSkin extends Skin {
 
 	drawComboDownArrow(c, hovered, down, open, disabled) {
 		const t = this.textures.input.comboBox.button;
-		this.#draw(disabled ? t.disabled : down || open ? t.down : hovered ? t.hover : t.normal, c);
+		(disabled ? t.disabled : down || open ? t.down : hovered ? t.hover : t.normal).drawCenter(this.renderer, c.renderBounds);
 	}
 
 	drawToolTip(c) { this.#draw(this.textures.tooltip, c); }
@@ -526,7 +564,7 @@ export class TexturedSkin extends Skin {
 	}
 
 	drawStatusBar(c) { this.#draw(this.textures.statusBar, c); }
-	drawTreeButton(c, open) { this.#draw(open ? this.textures.tree.minus : this.textures.tree.plus, c); }
+	drawTreeButton(c, open) { (open ? this.textures.tree.minus : this.textures.tree.plus).drawCenter(this.renderer, c.renderBounds); }
 	drawTreeControl(c) { this.#draw(this.textures.tree.background, c); }
 
 	drawTreeNode(c, open, selected, labelHeight, labelWidth, halfWay, lastBranch, isRoot) {

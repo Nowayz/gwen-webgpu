@@ -28,8 +28,8 @@ export class Dragger extends Base {
 	}
 
 	onMouseClickLeft(x, y, down) {
-		this._depressed = down;
 		if (down) {
+			this._depressed = true;
 			if (this.target) {
 				const p = this.target.canvasPosToLocal(x, y);
 				this._holdX = p.x;
@@ -38,7 +38,9 @@ export class Dragger extends Base {
 			State.mouseFocus = this;
 			this.onDragStart.call(this);
 		} else {
-			State.mouseFocus = null;
+			if (!this._depressed) return;
+			this._depressed = false;
+			if (State.mouseFocus === this) State.mouseFocus = null;
 		}
 		this.redraw();
 	}

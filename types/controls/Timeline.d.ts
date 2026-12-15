@@ -59,6 +59,7 @@ declare class Ruler extends Base {
     onMouseWheeled(delta: any, deltaX: any): any;
     onMouseClickLeft(x: any, y: any, down: any): void;
     onMouseMoved(x: any, y: any): void;
+    onCaptureLost(): void;
 }
 declare class Lanes extends Base {
     _timeline: any;
@@ -69,6 +70,7 @@ declare class Lanes extends Base {
     onMouseDoubleClickLeft(x: any, y: any): void;
     onMouseMoved(x: any, y: any): void;
     onMouseLeave(): void;
+    onCaptureLost(): void;
     get capturesTouchDrag(): boolean;
 }
 /**
@@ -163,6 +165,8 @@ export declare class Timeline extends Base {
     select(track: any, index: any): void;
     /** @internal */
     _wheel(delta: any, deltaX?: number): boolean;
+    /** @internal */
+    _cancelDrag(): void;
     /** @internal */
     _press(control: any, x: any, y: any, down: any): void;
     /** @internal */

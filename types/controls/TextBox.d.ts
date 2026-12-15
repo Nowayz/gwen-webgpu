@@ -1,6 +1,8 @@
 import { Rect } from '../core/types.js';
 import { Event } from '../core/Event.js';
+import { Base } from './Base.js';
 import { Label } from './Label.js';
+import { Button } from './Button.js';
 /**
  * A single-line text editor (Gwen::Controls::TextBox).
  *
@@ -91,6 +93,10 @@ export declare class TextBox extends Label {
     refreshCursorBounds(): void;
     /** Scrolls the text horizontally so that the caret stays inside the box. */
     makeCaratVisible(): void;
+    /** Keep children inside the 1px frame border when a box background is drawn. */
+    get childClipInset(): 0 | 1;
+    /** @internal Padded inner text viewport `[x, y, w, h]` so text never paints over borders, icons or spin buttons. */
+    get _textClipRect(): number[];
     layout(skin: any): void;
     postLayout(_skin: any): void;
     /** @protected Selection fill colour. */
@@ -142,6 +148,11 @@ export declare class PasswordTextBox extends TextBox {
     onCut(): void;
     get _wordsVisible(): boolean;
 }
+declare class NumericUpDownButton extends Button {
+    up: any;
+    constructor(parent: any, up: any);
+    render(skin: any): void;
+}
 /** An integer entry with up/down buttons (Gwen::Controls::NumericUpDown). */
 export declare class NumericUpDown extends TextBoxNumeric {
     #private;
@@ -149,11 +160,16 @@ export declare class NumericUpDown extends TextBoxNumeric {
     _min: number;
     _max: number;
     onChanged: Event;
+    _buttons: Base;
+    _upButton: NumericUpDownButton;
     constructor(parent: any, name: any);
+    layout(skin: any): void;
     get min(): number;
     set min(i: number);
     get max(): number;
     set max(i: number);
+    /** Sets both bounds and clamps the current value into `[min, max]`. */
+    setRange(min: any, max: any): void;
     get value(): number;
     set value(i: number);
     _textChanged(): void;
@@ -162,3 +178,4 @@ export declare class NumericUpDown extends TextBoxNumeric {
     onKeyUp(down: any): boolean;
     onKeyDown(down: any): boolean;
 }
+export {};

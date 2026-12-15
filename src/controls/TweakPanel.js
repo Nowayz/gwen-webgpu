@@ -56,14 +56,23 @@ class ValueSlider extends Base {
 	}
 	onMouseClickLeft(x, _y, down) {
 		if (this.disabled) return;
-		this._drag = down;
-		State.mouseFocus = down ? this : null;
-		if (down) this.#set(x);
-		else this._c._finish();
+		if (down) {
+			this._drag = true;
+			State.mouseFocus = this;
+			this.#set(x);
+		} else {
+			if (!this._drag) return;
+			this._drag = false;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+			this._c._finish();
+		}
 		this.redraw();
 	}
 	onMouseMoved(x) { if (this._drag) this.#set(x); }
-	onCaptureLost() { this._drag = false; }
+	onCaptureLost() {
+		this._drag = false;
+		this.redraw();
+	}
 	#nudge(dir) {
 		const c = this._c, step = c._step * (Input.isShiftDown ? 10 : 1);
 		c._fromEditor(c.getValue() + dir * step);
@@ -85,6 +94,7 @@ class Swatch extends Button {
 		super(parent);
 		this._c = controller;
 	}
+	get isMenuComponent() { return !!this._c._popup?.isOpen || super.isMenuComponent; }
 	render(skin) {
 		const color = this._c._color();
 		skin.drawColorDisplay(this, color);
@@ -313,7 +323,7 @@ class BooleanController extends Controller {
 		super(folder, object, property, 'boolean');
 		const box = (this._box = new CheckBox(this.editor));
 		box.dock = Pos.Left;
-		box.margin = [0, 3, 0, 3];
+		box.margin = [0, 2, 0, 2];
 		box.width = 16;
 		box.tabable = true;
 		box.onCheckChanged.add(() => {
@@ -409,6 +419,7 @@ class ColorController extends Controller {
 	constructor(folder, object, property, { rgbScale = 1, alpha = null } = {}) {
 		super(folder, object, property, 'color');
 		this._scale = rgbScale;
+		this._popup = null;
 		const v = this.getValue();
 		this._alpha = alpha ?? ((typeof v === 'string' && /^#?[0-9a-f]{8}$/i.test(v.trim())) || (Array.isArray(v) && v.length > 3) || (v && typeof v === 'object' && 'a' in v));
 		const swatch = (this._swatch = new Swatch(this.editor, this));
@@ -456,11 +467,18 @@ class ColorController extends Controller {
 	}
 
 	#open() {
-		openColorPopup(this._swatch, this._color(), {
+		if (this._popup?.isOpen) {
+			this._swatch.canvas?.closeMenus();
+			return;
+		}
+		const editor = openColorPopup(this._swatch, this._color(), {
 			alpha: this._alpha,
 			onChange: c => this._fromEditor(c),
 			onFinishChange: () => this._finish(),
 		});
+		const popup = /** @type {import('./Popup.js').Popup} */ (editor.parent);
+		this._popup = popup;
+		popup.onClose.add(() => { if (this._popup === popup) this._popup = null; });
 	}
 
 	#typed() {
@@ -606,6 +624,7 @@ class FolderHeader extends Base {
 	constructor(folder, title) {
 		super(folder);
 		this._folder = folder;
+		this._depressed = false;
 		this.dock = Pos.Top;
 		this.height = ROW;
 		this.mouseInputEnabled = true;
@@ -626,7 +645,27 @@ class FolderHeader extends Base {
 		r.drawFilledRect(0, this._h - 1, this._w, 1);
 		skin.drawChevron(12, this._h / 2, 7, this._folder.isOpen ? 'down' : 'right', k.textDim, 1.4);
 	}
-	onMouseClickLeft(_x, _y, down) { if (!down) this._folder.toggle(); }
+	onMouseMoved() {
+		if (this._depressed) this.redraw();
+	}
+	onCaptureLost() {
+		this._depressed = false;
+		this.redraw();
+	}
+	onMouseClickLeft(x, y, down) {
+		if (down) {
+			this._depressed = true;
+			State.mouseFocus = this;
+			this.redraw();
+		} else {
+			if (!this._depressed) return;
+			const armed = this.containsCanvasPoint(x, y);
+			this._depressed = false;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+			this.redraw();
+			if (armed) this._folder.toggle();
+		}
+	}
 	onKeySpace(down) { if (down) this._folder.toggle(); return true; }
 	onKeyReturn(down) { return this.onKeySpace(down); }
 	onKeyLeft(down) { if (down) this._folder.close(); return true; }
@@ -908,6 +947,6 @@ export class TweakPanel extends Base {
 		const parent = this._parent, room = parent && !parent.fitHeight ? parent.height - this._y : Infinity;
 		const limit = Math.min(this.maxHeight, room);
 		const want = Math.min(limit, this.root.height + this._padding.top + this._padding.bottom);
-		if (this.dock === Pos.None && Number.isFinite(want) && Math.abs(want - this._h) > 0.5) this.height = want;
+		if ((this.dock === Pos.None || this.dock === Pos.Top || this.dock === Pos.Bottom) && Number.isFinite(want) && Math.abs(want - this._h) > 0.5) this.height = want;
 	}
 }

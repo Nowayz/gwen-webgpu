@@ -10,7 +10,7 @@ GWEN for WebGPU is a GUI toolkit in plain ES modules with a WebGPU renderer powe
 | --- | --- |
 | `src/` | The library. Everything public is exported from `src/index.js`. |
 | `types/` | TypeScript declarations generated from the JSDoc in `src/` (`npm run types`). Never edited by hand. |
-| `demo/` | `index.html` with `unittest.js` (a page per control family), `gallery.html`, `three.html`. |
+| `demo/` | `index.html` with `unittest.js` (a page per control family), `gallery.html`, `three.html`, `theme-editor.html` (Theme Studio). |
 | `test/` | Headless tests (`*.test.mjs`) and the screenshot baselines (`screenshots/`). |
 | `tools/` | Checks and captures that drive a real browser. |
 | `docs/screenshots/` | The images the README shows. |

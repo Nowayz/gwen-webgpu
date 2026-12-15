@@ -58,6 +58,8 @@ export declare class Text extends Base {
     onScaleChanged(): void;
     layout(_skin: any): void;
     think(): void;
+    /** Rendered glyph span (excluding textPadding), accounting for ellipsis truncation. */
+    shownWidth(skin: any): any;
     render(skin: any): void;
     refreshSize(): void;
     /** Rectangle of the caret before character `i`: x, y, 0, line height. */

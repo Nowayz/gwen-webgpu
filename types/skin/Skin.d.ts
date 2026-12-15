@@ -14,6 +14,7 @@ import { Color, Font } from '../core/types.js';
  * the change and redraw by themselves.
  */
 export declare class Skin {
+    #private;
     renderer: import("../index.js").Renderer;
     defaultFont: Font;
     /** The font family of monoFont. */

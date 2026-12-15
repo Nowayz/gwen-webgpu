@@ -13,6 +13,7 @@ export declare class Toast extends Base {
     onClose: Event;
     cursor: 9;
     _closing: boolean;
+    _depressed: boolean;
     _title: Label;
     _message: Label;
     _action: Label;
@@ -42,7 +43,8 @@ export declare class Toast extends Base {
     updateColours(): void;
     render(skin: any): void;
     layout(skin: any): void;
-    onMouseClickLeft(_x: any, _y: any, down: any): void;
+    onCaptureLost(): void;
+    onMouseClickLeft(x: any, y: any, down: any): void;
     close(): void;
     get closing(): boolean;
 }

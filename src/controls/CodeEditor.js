@@ -12,6 +12,10 @@ export const Token = Object.freeze({ text: 0, keyword: 1, type: 2, number: 3, st
 
 const isWord = c => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
 const isDigit = c => c >= 48 && c <= 57;
+const GUTTER_TINT_DARK = new Color(140, 146, 160, 18);
+const GUTTER_TINT_LIGHT = new Color(0, 0, 0, 18);
+const GUTTER_LINE_DARK = new Color(160, 168, 184, 30);
+const GUTTER_LINE_LIGHT = new Color(0, 0, 0, 34);
 
 /**
  * Makes a tokenizer for a language with C's lexical shape: // and block comments, quoted
@@ -210,6 +214,7 @@ export class CodeEditor extends VirtualList {
 		this.onCaretMoved = new Event();
 
 		this.setScroll(true, true);
+		this.frame = 1;
 		this.keyboardInputEnabled = true;
 		this.tabable = true;
 		this.set({ margin: [1, 1, 1, 1] });
@@ -729,7 +734,7 @@ export class CodeEditor extends VirtualList {
 		const hue = (h, s = 0.5) => (dark ? Color.fromHSV(h, s * 0.9, 0.92) : Color.fromHSV(h, s * 1.6 > 1 ? 1 : s * 1.6, 0.62));
 		const colors = [skin.colors.label.default, hue(285), hue(180), hue(32), hue(100), skin.colors.textDim, hue(212), skin.colors.label.default, hue(350)];
 		for (const row of this.visibleRows) /** @type {CodeLine} */ (row)._shown = null;
-		return (this._metrics = { font, scale: r.scale, revision: skin.revision, digits, numbers: this.lineNumbers, charWidth, lineHeight, gutter: this.lineNumbers ? Math.ceil(digits * charWidth) + 18 : 6, colors });
+		return (this._metrics = { font, scale: r.scale, revision: skin.revision, digits, numbers: this.lineNumbers, dark, charWidth, lineHeight, gutter: this.lineNumbers ? Math.ceil(digits * charWidth) + 18 : 6, colors });
 	}
 
 	layout(skin) {
@@ -741,7 +746,30 @@ export class CodeEditor extends VirtualList {
 		this.#catchUp();
 	}
 
-	render(skin) { if (this.shouldDrawBackground) skin.drawTextBox(this); }
+	render(skin) {
+		if (this.shouldDrawBackground) skin.drawTextBox(this);
+		if (!this.lineNumbers) return;
+		const m = this.#measure(skin), r = skin.renderer;
+		const f = (r.scale * r.pixelRatio) || 1, inv = 1 / f;
+		const frame = this._frame;
+		const bw = frame ? Math.max(1, Math.round(frame * f)) : 0;
+		const x0 = Math.round(r.offsetX * f) + bw;
+		const y0 = Math.round(r.offsetY * f) + bw;
+		const x1 = this._vbar.hidden
+			? Math.round((this._w + r.offsetX) * f) - bw
+			: Math.round((this._vbar._x + r.offsetX) * f);
+		const y1 = this._hbar.hidden
+			? Math.round((this._h + r.offsetY) * f) - bw
+			: Math.round((this._hbar._y + r.offsetY) * f);
+		const gx1 = Math.min(x1, Math.round((frame + m.gutter - 6 + r.offsetX) * f));
+		if (gx1 <= x0 || y1 <= y0) return;
+		const div = Math.max(1, Math.round(f));
+		// Translucent tint keeps the text-box border and inset shading intact underneath the full-height gutter.
+		r.setDrawColor(m.dark ? GUTTER_TINT_DARK : GUTTER_TINT_LIGHT);
+		if (gx1 - div > x0) r.drawFilledRect(x0 * inv - r.offsetX, y0 * inv - r.offsetY, (gx1 - div - x0) * inv, (y1 - y0) * inv);
+		r.setDrawColor(m.dark ? GUTTER_LINE_DARK : GUTTER_LINE_LIGHT);
+		r.drawFilledRect((gx1 - div) * inv - r.offsetX, y0 * inv - r.offsetY, div * inv, (y1 - y0) * inv);
+	}
 	renderFocus(_skin) {}
 
 	/** @internal Draws one line. */
@@ -754,7 +782,14 @@ export class CodeEditor extends VirtualList {
 		const xOf = dcol => textX + offsets[Math.min(dcol, display.length)];
 		const dcolOf = col => (shown.text.includes('\t') ? this.#expand(shown.text.slice(0, col)).length : col);
 		const accent = skin.colors.accent;
+		const gx = this._frame - this._innerPanel._x;
+		const gutterW = this.lineNumbers ? m.gutter - 6 : 0;
 		if (i === caret.line && focused && !this.hasSelection) { r.setDrawColor(skin.colors.label.default.withAlpha(14)); r.drawFilledRect(0, 0, row.width, h); }
+		// Clip scrolled code, selection, markers and caret to the right of the gutter so they never bleed into it.
+		if (gutterW) {
+			r.pushClip();
+			r.clipTo(gx + gutterW, 0, Math.max(0, row.width - (gx + gutterW)), h);
+		}
 		// The selected part of the line; a selected line break shows as a little more.
 		const { start, end } = this.selection;
 		if (this.hasSelection && i >= start.line && i <= end.line) {
@@ -805,11 +840,9 @@ export class CodeEditor extends VirtualList {
 			r.setDrawColor(skin.colors.label.default);
 			r.drawFilledRect(Math.round(xOf(dcolOf(caret.col))), 1, 1, h - 2);
 		}
-		// The line number, in a strip that stays at the left edge however far the text is scrolled sideways.
-		const gx = this.scrollX;
+		if (gutterW) r.popClip();
+		// The line number, pinned at the left edge inside the frame however far the text is scrolled sideways.
 		if (this.lineNumbers) {
-			r.setDrawColor(skin.colors.surface);
-			r.drawFilledRect(gx, 0, m.gutter - 6, h);
 			if (markers) { const worst = markers.some(k => (k.severity ?? 'error') === 'error') ? 'error' : markers.some(k => k.severity === 'warning') ? 'warning' : 'info'; r.setDrawColor(skin.colors.toast[worst]); r.drawFilledRect(gx, 0, 3, h); }
 			const label = String(i + 1);
 			r.setDrawColor(i === caret.line ? skin.colors.label.default : skin.colors.textDim);

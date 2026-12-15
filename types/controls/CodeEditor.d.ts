@@ -147,6 +147,7 @@ export declare class CodeEditor extends VirtualList {
         revision: any;
         digits: number;
         numbers: boolean;
+        dark: boolean;
         charWidth: any;
         lineHeight: number;
         gutter: number;

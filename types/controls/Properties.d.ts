@@ -50,7 +50,9 @@ export declare class PropertyComboBox extends PropertyBase {
 }
 declare class ColourButton extends Button {
     color: Color;
+    _menu: any;
     constructor(parent: any);
+    get isMenuComponent(): any;
     render(skin: any): void;
 }
 /** An "r g b" text value with a swatch that opens a colour picker. */
@@ -109,6 +111,7 @@ export declare class Properties extends Base {
     constructor(parent: any, name: any);
     /** Width of the name column. */
     get splitWidth(): number;
+    set splitWidth(w: number);
     get rows(): any[];
     /**
      * Adds a row.

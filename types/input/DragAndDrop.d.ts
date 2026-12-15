@@ -24,6 +24,8 @@ export declare const DragAndDrop: {
     start(control: any, pkg: any): boolean;
     /** @returns true if the button event was consumed by a drop */
     onMouseButton(hovered: any, x: any, y: any, down: any): boolean;
+    /** Aborts an in-flight or pending drag without completing a drop (e.g. blur, pointercancel, touch pan). */
+    cancel(): void;
     _drop(x: any, y: any): void;
     _shouldStartDragging(x: any, y: any): boolean;
     _updateHovered(control: any, x: any, y: any): void;

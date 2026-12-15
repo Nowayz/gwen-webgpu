@@ -463,21 +463,39 @@ export class TextBox extends Label {
 	/** Scrolls the text horizontally so that the caret stays inside the box. */
 	makeCaratVisible() {
 		const t = this._text, pad = this._padding;
-		if (t.width < this._w) t.position(this._align);
-		const caret = t.getCharacterPosition(this._cursorPos).x;
-		const real = caret + t.x;
-		const zone = t.font.size + 1;
-		if (real >= zone && real <= this._w - zone) return;
-		let x = 0;
-		if (real > this._w - zone) x = this._w - caret - zone;
-		if (real < zone) x = -caret + zone;
-		if (x + t.width < this._w - pad.right) x = -t.width + (this._w - pad.right);
-		if (x > pad.left) x = pad.left;
-		let y = 0;
+		const innerW = Math.max(0, this._w - pad.left - pad.right);
+		if (t.width <= innerW) {
+			t.position(this._align);
+			return;
+		}
+		let y = t.y;
 		if (this._align & Pos.Top) y = pad.top;
 		if (this._align & Pos.Bottom) y = this._h - t.height - pad.bottom;
-		if (this._align & Pos.CenterV) y = (this._h - t.height) * 0.5;
+		if (this._align & Pos.CenterV) y = pad.top + (this._h - pad.top - pad.bottom - t.height) * 0.5;
+		const caret = t.getCharacterPosition(this._cursorPos).x;
+		const real = caret + t.x;
+		const leftBound = pad.left, rightBound = this._w - pad.right;
+		const zone = Math.min(t.font.size + 1, Math.max(2, Math.floor(innerW * 0.25)));
+		if (real >= leftBound + zone && real <= rightBound - zone) {
+			t.setPos(t.x, y);
+			return;
+		}
+		let x = t.x;
+		if (real > rightBound - zone) x = rightBound - caret - zone;
+		if (real < leftBound + zone) x = leftBound - caret + zone;
+		if (x + t.width < rightBound) x = rightBound - t.width;
+		if (x > leftBound) x = leftBound;
 		t.setPos(x, y);
+	}
+
+	/** Keep children inside the 1px frame border when a box background is drawn. */
+	get childClipInset() { return this.shouldDrawBackground ? 1 : 0; }
+
+	/** @internal Padded inner text viewport `[x, y, w, h]` so text never paints over borders, icons or spin buttons. */
+	get _textClipRect() {
+		const b = this.childClipInset, pad = this._padding;
+		const x0 = Math.max(b, pad.left - 1), x1 = this._w - Math.max(b, pad.right - 1);
+		return [x0, b, Math.max(0, x1 - x0), Math.max(0, this._h - b * 2)];
 	}
 
 	layout(skin) {
@@ -513,15 +531,19 @@ export class TextBox extends Label {
 
 	render(skin) {
 		if (this.shouldDrawBackground) skin.drawTextBox(this);
+		const r = skin.renderer, clip = this._textClipRect;
+		r.pushClip();
+		r.clipTo(clip[0], clip[1], clip[2], clip[3]);
 		this._drawPlaceholder(skin);
-		if (!this.hasFocus) return;
-		const r = skin.renderer;
-		if (this.hasSelection) {
-			const s = this._selectionBounds;
-			r.setDrawColor(this._selectionColor(skin));
-			r.drawFilledRect(s.x, s.y, s.w, s.h);
+		if (this.hasFocus) {
+			if (this.hasSelection) {
+				const s = this._selectionBounds;
+				r.setDrawColor(this._selectionColor(skin));
+				r.drawFilledRect(s.x, s.y, s.w, s.h);
+			}
+			this._drawCaret(skin);
 		}
-		this._drawCaret(skin);
+		r.popClip();
 	}
 }
 
@@ -688,7 +710,7 @@ class NumericUpDownButton extends Button {
 		this.up = up;
 		this.setSize(7, 7);
 	}
-	render(skin) { skin.drawNumericUpDownButton(this, this._depressed, this.up); }
+	render(skin) { skin.drawNumericUpDownButton(this, this.isArmed, this.up); }
 }
 
 /** An integer entry with up/down buttons (Gwen::Controls::NumericUpDown). */
@@ -701,23 +723,33 @@ export class NumericUpDown extends TextBoxNumeric {
 		this.onChanged = new Event();
 		this.setSize(100, 20);
 
-		const column = new Base(this);
-		column.dock = Pos.Right;
-		column.width = 13;
-		const up = new NumericUpDownButton(column, true);
+		const column = (this._buttons = new Base(this));
+		const up = (this._upButton = new NumericUpDownButton(column, true));
 		up.onPress.add(() => this.#step(1));
 		up.dock = Pos.Top;
-		up.height = 10;
-		up.padding = [0, 1, 1, 0];
 		const down = new NumericUpDownButton(column, false);
 		down.onPress.add(() => this.#step(-1));
 		down.dock = Pos.Fill;
+		this.set({ padding: [4, 2, 16, 2] });
+	}
+
+	layout(skin) {
+		const h = Math.max(2, this._h - 4);
+		this._buttons.setBounds(this._w - 15, 2, 13, h);
+		this._upButton.height = Math.floor(h / 2);
+		super.layout(skin);
 	}
 
 	get min() { return this._min; }
 	set min(i) { this._min = i; }
 	get max() { return this._max; }
 	set max(i) { this._max = i; }
+	/** Sets both bounds and clamps the current value into `[min, max]`. */
+	setRange(min, max) {
+		this._min = min;
+		this._max = max;
+		this.#set(this._number, true);
+	}
 
 	get value() { return this._number; }
 	set value(i) { this.#set(i, true); }

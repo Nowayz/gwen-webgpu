@@ -20,19 +20,6 @@ export declare class WebGPURenderer extends Renderer {
      */
     colorSpace: "auto" | "linear" | "srgb";
     /**
-     * OpenSlug optical weight boost (`ShaderFlags.Weight`).
-     * `'auto'` enables per-pixel backdrop-aware perceptual linear blending (`weightMode: 'backdrop'`)
-     * on linear-light targets when `COPY_SRC` is available (falling back to single-pass `'adaptive'`
-     * otherwise); `true` forces uniform `sqrt(cov)`; `false` disables it.
-     * @type {boolean|'auto'}
-     */
-    slugWeight: boolean | 'auto';
-    /**
-     * OpenSlug adaptive up-to-4Ã—4 supersampling (`ShaderFlags.Super`) for vector shapes.
-     * GWEN text always enables `ShaderFlags.Super`.
-     */
-    slugSupersample: boolean;
-    /**
      * Where the next frame goes. Leave null to draw to `context`. To composite
      * the GUI over your own frame set
      * `{ view, texture?, width, height, format?, encoder?, clearColor? }`: with an
@@ -114,6 +101,23 @@ export declare class WebGPURenderer extends Renderer {
         slugWeight?: boolean | 'auto';
         slugSupersample?: boolean;
     });
+    /**
+     * OpenSlug optical weight boost (`ShaderFlags.Weight`).
+     * `false` (default) disables it everywhere; `'auto'` enables per-pixel backdrop-aware
+     * perceptual linear blending (`weightMode: 'backdrop'`) on linear-light targets when
+     * `COPY_SRC` is available (falling back to single-pass `'adaptive'` otherwise); `true`
+     * forces uniform `sqrt(cov)`.
+     * @type {boolean|'auto'}
+     */
+    get slugWeight(): boolean | 'auto';
+    set slugWeight(v: boolean | 'auto');
+    /**
+     * OpenSlug adaptive up-to-4×4 supersampling (`ShaderFlags.Super`) for vector text and shapes.
+     * Disabled (`false`) by default.
+     * @type {boolean}
+     */
+    get slugSupersample(): boolean;
+    set slugSupersample(v: boolean);
     /** The underlying `OpenSlugRenderer` instance powering vector glyphs and shapes. */
     get openSlug(): OpenSlugRenderer;
     /** True between a device loss and setDevice(). Frames are skipped meanwhile. */
@@ -181,6 +185,7 @@ export declare class WebGPURenderer extends Renderer {
     begin(): void;
     end(): void;
     drawFilledRect(x: any, y: any, w: any, h: any): void;
+    drawLinedRect(x: any, y: any, w: any, h: any): void;
     drawGradientRect(x: any, y: any, w: any, h: any, c00: any, c10: any, c01: any, c11: any): void;
     drawTexturedRect(texture: any, x: any, y: any, w: any, h: any, u1?: number, v1?: number, u2?: number, v2?: number): void;
     drawRoundedRect(x: any, y: any, w: any, h: any, radius: any, fill: any, border?: any, borderWidth?: number, fillBottom?: any): void;
@@ -188,6 +193,7 @@ export declare class WebGPURenderer extends Renderer {
     drawShadow(x: any, y: any, w: any, h: any, radius: any, blur: any, color: any): void;
     drawLine(x0: any, y0: any, x1: any, y1: any, width: any, color: any): void;
     drawPolyline(points: any, width: any, color: any): void;
+    drawPolygon(points: any, fill: any, border?: any, borderWidth?: number, fillBottom?: any): void;
     drawArc(cx: any, cy: any, radius: any, a0: any, a1: any, width: any, color: any): void;
     drawTextureView(texture: any, x: any, y: any, w: any, h: any, u1?: number, v1?: number, u2?: number, v2?: number, options?: {}): void;
     /**

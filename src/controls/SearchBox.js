@@ -1,6 +1,6 @@
 import { CursorType } from '../core/types.js';
 import { Event } from '../core/Event.js';
-import { Platform } from '../core/State.js';
+import { Platform, State } from '../core/State.js';
 import { Anim, AnimCallback } from '../core/Anim.js';
 import { Base } from './Base.js';
 import { TextBox } from './TextBox.js';
@@ -9,6 +9,7 @@ class ClearButton extends Base {
 	constructor(box) {
 		super(box);
 		this._box = box;
+		this._depressed = false;
 		this.mouseInputEnabled = true;
 		this.cursor = CursorType.Finger;
 	}
@@ -16,8 +17,26 @@ class ClearButton extends Base {
 		const k = skin.colors, s = Math.min(this._w, this._h);
 		skin.drawCross(this._w / 2, this._h / 2, s * 0.32, this.isHovered ? k.label.default : k.textDim, 1.4);
 	}
-	onMouseClickLeft(_x, _y, down) {
-		if (!down) this._box.clear();
+	onMouseMoved() {
+		if (this._depressed) this.redraw();
+	}
+	onCaptureLost() {
+		this._depressed = false;
+		this.redraw();
+	}
+	onMouseClickLeft(x, y, down) {
+		if (down) {
+			this._depressed = true;
+			State.mouseFocus = this;
+			this.redraw();
+		} else {
+			if (!this._depressed) return;
+			const armed = this.containsCanvasPoint(x, y);
+			this._depressed = false;
+			if (State.mouseFocus === this) State.mouseFocus = null;
+			this.redraw();
+			if (armed) this._box.clear();
+		}
 	}
 }
 

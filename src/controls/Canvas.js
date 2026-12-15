@@ -300,7 +300,7 @@ export class Canvas extends Base {
 		if (Input.onMouseMoved(this, x, y)) return true;
 		const hovered = State.hoveredControl;
 		if (!hovered || hovered === this || hovered.canvas !== this) {
-			if (DragAndDrop.currentPackage) DragAndDrop.onMouseMoved(null, x, y);
+			if (DragAndDrop.currentPackage || DragAndDrop._lastPressed) DragAndDrop.onMouseMoved(null, x, y);
 			return !!DragAndDrop.currentPackage;
 		}
 		if (!hovered.disabled) hovered.onMouseMoved(x, y, deltaX, deltaY);

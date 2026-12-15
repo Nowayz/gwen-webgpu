@@ -3,10 +3,13 @@ import { Base } from './Base.js';
 import { TextBox } from './TextBox.js';
 declare class ClearButton extends Base {
     _box: any;
+    _depressed: boolean;
     cursor: 9;
     constructor(box: any);
     render(skin: any): void;
-    onMouseClickLeft(_x: any, _y: any, down: any): void;
+    onMouseMoved(): void;
+    onCaptureLost(): void;
+    onMouseClickLeft(x: any, y: any, down: any): void;
 }
 /**
  * A text box for filtering: a search icon, a placeholder, a button that

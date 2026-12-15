@@ -50,7 +50,7 @@ const C = {
 export class SimpleSkin extends Skin {
 	constructor(renderer) {
 		super(renderer);
-		this.setDefaultFont('Ubuntu', 11);
+		this.setDefaultFont('Ubuntu', 12);
 		this.palette = { ...C };
 
 		// The C++ Simple skin never initialised its colour table; give it one that reads well.
@@ -91,15 +91,15 @@ export class SimpleSkin extends Skin {
 	/** Centred 5×5 box used for the rectangle-built symbols. */
 	#symbolBox(c) { return [Math.trunc(c.width / 2) - 2, Math.trunc(c.height / 2) - 2, 5, 5]; }
 
-	#button(w, h, depressed, hovered, squared = false) {
+	#button(w, h, depressed, hovered, squared = false, toggled = false) {
 		const P = this.palette;
-		this.#fill(depressed ? P.controlDark : hovered ? P.controlBright : P.control, 1, 1, w - 2, h - 2);
-		this.#fill(depressed ? P.controlDark : hovered ? P.control : P.controlDark, 1, h * 0.5, w - 2, h * 0.5 - 2);
-		this.#shaved(depressed ? P.controlDarker : P.controlBright, 1, 1, w - 2, h - 2, squared);
-		this.#shaved(P.outlineNormal, 0, 0, w, h, squared);
+		this.#fill(toggled ? P.highlightBG : depressed ? P.controlDark : hovered ? P.controlBright : P.control, 1, 1, w - 2, h - 2);
+		if (!toggled) this.#fill(depressed ? P.controlDark : hovered ? P.control : P.controlDark, 1, h * 0.5, w - 2, h * 0.5 - 2);
+		this.#shaved(toggled ? P.highlightBorder : depressed ? P.controlDarker : P.controlBright, 1, 1, w - 2, h - 2, squared);
+		this.#shaved(toggled ? P.highlightBorder : P.outlineNormal, 0, 0, w, h, squared);
 	}
 
-	drawButton(c, depressed, hovered, _disabled) { this.#button(c.width, c.height, depressed, hovered); }
+	drawButton(c, depressed, hovered, _disabled) { this.#button(c.width, c.height, depressed, hovered, false, !c.disabled && c.isToggle && c.toggleState); }
 	drawWindowCloseButton(c, depressed, hovered, disabled) {
 		this.drawButton(c, depressed, hovered, disabled);
 		const r = this.renderer, cx = Math.trunc(c.width / 2), cy = Math.trunc(c.height / 2);
@@ -143,9 +143,8 @@ export class SimpleSkin extends Skin {
 	}
 
 	drawMenuRightArrow(c) {
-		const b = c.renderBounds;
 		this.renderer.setDrawColor(this.palette.symbol);
-		this.drawArrowRight(b.x + 5, b.y + 5, 5, 5);
+		this.drawArrowRight(...this.#symbolBox(c));
 	}
 
 	drawShadow(c) {
@@ -192,16 +191,20 @@ export class SimpleSkin extends Skin {
 
 	drawGroupBox(c, textStart, textHeight, textWidth) {
 		const b = c.renderBounds, r = this.renderer;
-		const y = b.y + textHeight * 0.5, h = b.h - textHeight * 0.5;
+		const half = Math.trunc(textHeight * 0.5);
+		const y = b.y + half, h = b.h - half;
+		const leftW = textWidth > 0 ? Math.max(0, textStart - 3) : b.w - 2;
+		const rightX = b.x + 1 + textStart + textWidth;
+		const rightW = textWidth > 0 ? Math.max(0, b.w - textStart - textWidth - 2) : 0;
 		r.setDrawColor(this.palette.gloss);
-		r.drawFilledRect(b.x + 1, y + 1, textStart - 3, 1);
-		r.drawFilledRect(b.x + 1 + textStart + textWidth, y + 1, b.w - textStart - textWidth - 2, 1);
+		if (leftW > 0) r.drawFilledRect(b.x + 1, y + 1, leftW, 1);
+		if (rightW > 0) r.drawFilledRect(rightX, y + 1, rightW, 1);
 		r.drawFilledRect(b.x + 1, y + h - 1, b.w - 2, 1);
 		r.drawFilledRect(b.x + 1, y + 1, 1, h);
 		r.drawFilledRect(b.x + b.w - 2, y + 1, 1, h - 1);
 		r.setDrawColor(this.palette.insetEdge);
-		r.drawFilledRect(b.x + 1, y, textStart - 3, 1);
-		r.drawFilledRect(b.x + 1 + textStart + textWidth, y, b.w - textStart - textWidth - 2, 1);
+		if (leftW > 0) r.drawFilledRect(b.x + 1, y, leftW, 1);
+		if (rightW > 0) r.drawFilledRect(rightX, y, rightW, 1);
 		r.drawFilledRect(b.x + 1, y + h - 1, b.w - 2, 1);
 		r.drawFilledRect(b.x, y + 1, 1, h - 1);
 		r.drawFilledRect(b.x + b.w - 1, y + 1, 1, h - 1);
@@ -340,12 +343,14 @@ export class SimpleSkin extends Skin {
 
 	drawTreeButton(c, open) {
 		const b = c.renderBounds, P = this.palette;
-		const x = b.x + 2, y = b.y + 2, w = b.w - 4, h = b.h - 4;
-		this.#fill(P.controlBright, x, y, w, h);
-		this.#outline(P.border, x, y, w, h);
+		// Keep an odd box size (11×11 by default) so the 1px +/- bars centre symmetrically.
+		const s = Math.max(5, Math.min(b.w - 4, b.h - 4, 11)) | 1;
+		const x = b.x + Math.trunc((b.w - s) / 2), y = b.y + Math.trunc((b.h - s) / 2);
+		this.#fill(P.controlBright, x, y, s, s);
+		this.#outline(P.border, x, y, s, s);
 		// The button shows intention, not the current state.
-		if (!open) this.renderer.drawFilledRect(x + Math.trunc(w / 2), y + 2, 1, h - 4);
-		this.renderer.drawFilledRect(x + 2, y + Math.trunc(h / 2), w - 4, 1);
+		if (!open) this.renderer.drawFilledRect(x + (s >> 1), y + 2, 1, s - 4);
+		this.renderer.drawFilledRect(x + 2, y + (s >> 1), s - 4, 1);
 	}
 
 	drawTreeControl(c) { this.drawListBox(c); }

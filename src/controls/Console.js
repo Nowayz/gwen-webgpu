@@ -19,6 +19,17 @@ const fitButton = b => {
 	b.setSize(b.width + 12, BAR_HEIGHT);
 };
 
+/** Level filter toggle button: dims its text when toggled off so active filters stand out in every skin. */
+class ConsoleLevelButton extends Button {
+	updateColours() {
+		if (!this.disabled && !this._toggleState && !this.isArmed && !this.isHovered) {
+			this.textColor = this.skin.colors.textDim;
+		} else {
+			super.updateColours();
+		}
+	}
+}
+
 class ConsoleRow extends Base {
 	constructor(list) {
 		super(list);
@@ -58,7 +69,7 @@ class ConsoleRow extends Base {
 			right -= bw;
 			r.drawRoundedRect(right, Math.round((h - lineHeight) / 2), bw, lineHeight, lineHeight / 2, levelColor.withAlpha(60));
 			r.setDrawColor(selected ? k.selectionText : k.label.default);
-			r.renderText(font, right + (bw - r.measureText(font, label).x) / 2, y, label);
+			r.renderText(font, right + Math.round((bw - r.measureText(font, label).x) / 2), y, label);
 			right -= 4;
 		}
 		r.setDrawColor(selected ? k.selectionText : levelColor);
@@ -171,7 +182,7 @@ export class Console extends Base {
 		search.onSearch.add((_s, { query }) => { this.filterText = query; });
 		this._levelButtons = {};
 		for (const level of LEVELS) {
-			const b = (this._levelButtons[level] = new Button(bar));
+			const b = (this._levelButtons[level] = new ConsoleLevelButton(bar));
 			b.isToggle = true;
 			b.toggleState = true;
 			b.text = LEVEL_TITLES[level];

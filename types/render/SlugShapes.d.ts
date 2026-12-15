@@ -100,6 +100,7 @@ export declare class SlugShapeCache {
     ensureTextures(openSlug: import('openslug').OpenSlugRenderer): import("openslug").OpenSlugGPUTextures;
     /**
      * Zero-allocation lookup for a normalized filled rounded rectangle (`max(dw, dh) = 1`).
+     * Keyed in device pixels so wide controls never suffer quantization drift on straight edges.
      * Populates `lastScale`, `lastNw`, `lastNh`.
      * @returns {ShapeRenderInfo}
      */
@@ -116,7 +117,8 @@ export declare class SlugShapeCache {
     };
     /**
      * Zero-allocation lookup for a normalized hollow rounded-rectangle border ring.
-     * Populates `lastScale`.
+     * Keyed in device pixels so outer edges and inner 1px border edges stay pixel-exact
+     * regardless of panel width or aspect ratio. Populates `lastScale`.
      * @returns {ShapeRenderInfo}
      */
     roundedRectRingInfo(dw: any, dh: any, radius: any, bw: any): ShapeRenderInfo;
@@ -183,6 +185,23 @@ export declare class SlugShapeCache {
         minY: number;
         scale: number;
     };
+    /**
+     * Zero-allocation lookup for a normalized filled closed polygon.
+     * Populates `lastMinX`, `lastMinY`, `lastScale`, `lastNh`.
+     * @param {number[] | Float64Array} pts device-pixel interleaved `[x0, y0, x1, y1, ...]`
+     * @param {number} [len] number of coordinate elements in `pts`
+     * @returns {ShapeRenderInfo}
+     */
+    filledPolygonInfo(pts: number[] | Float64Array, len?: number): ShapeRenderInfo;
+    /**
+     * Zero-allocation lookup for a normalized closed polygon outline.
+     * Populates `lastMinX`, `lastMinY`, `lastScale`.
+     * @param {number[] | Float64Array} pts device-pixel interleaved `[x0, y0, x1, y1, ...]`
+     * @param {number} width stroke width in device pixels
+     * @param {number} [len] number of coordinate elements in `pts`
+     * @returns {ShapeRenderInfo}
+     */
+    closedPolylineInfo(pts: number[] | Float64Array, width: number, len?: number): ShapeRenderInfo;
     /**
      * Compiles or fetches from LRU cache a multi-segment polyline as an OpenSlug
      * `SLUG_STROKE` direct-stroke ribbon album (zero joint beads, exact round caps & joins).

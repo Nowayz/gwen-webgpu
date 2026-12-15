@@ -204,7 +204,7 @@ class DropArrow extends Base {
 	}
 	render(skin) {
 		const c = this._owner;
-		skin.drawComboDownArrow(this, c.isHovered, c.isDepressed, c.isOpen, c.disabled);
+		skin.drawComboDownArrow(this, c.isHovered, c.isArmed, c.isOpen, c.disabled);
 	}
 }
 
@@ -242,6 +242,7 @@ export class DropDown extends Button {
 		this.setSize(140, 22);
 		this.alignment = Pos.Left | Pos.CenterV;
 		this.set({ textPadding: [6, 0, 20, 0] });
+		this.ellipsis = true;
 		this.tabable = true;
 		this.keyboardInputEnabled = true;
 		this.text = '';
@@ -297,7 +298,7 @@ export class DropDown extends Button {
 	}
 
 	get isOpen() { return !!this._popup?.isOpen; }
-	get isMenuComponent() { return true; }
+	get isMenuComponent() { return this.isOpen || super.isMenuComponent; }
 
 	/** Opens the list, with `typed` in its box. */
 	open(typed = '') {
@@ -359,7 +360,7 @@ export class DropDown extends Button {
 	}
 
 	render(skin) {
-		if (this.shouldDrawBackground) skin.drawComboBox(this, this._depressed, this.isOpen);
+		if (this.shouldDrawBackground) skin.drawComboBox(this, this.isArmed, this.isOpen);
 	}
 	renderFocus(_skin) {}
 

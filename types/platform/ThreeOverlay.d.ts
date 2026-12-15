@@ -25,6 +25,7 @@ export declare class ThreeOverlay {
     /** The GWEN canvas: parent your controls to it. */
     canvas: any;
     host: any;
+    _restoreConfigure: any;
     _size: string;
     /**
      * @param {any} threeRenderer a THREE.WebGPURenderer (initialised, or it is initialised here)
@@ -43,7 +44,7 @@ export declare class ThreeOverlay {
         slugWeight?: boolean | 'auto';
         slugSupersample?: boolean;
     }): Promise<ThreeOverlay>;
-    constructor(threeRenderer: any, renderer: any, canvas: any, host: any);
+    constructor(threeRenderer: any, renderer: any, canvas: any, host: any, restoreConfigure?: any);
     /**
      * Draws the GUI over what three rendered this frame. Call it right after
      * `threeRenderer.render()`, in the same animation frame.

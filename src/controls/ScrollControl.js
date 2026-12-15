@@ -137,6 +137,27 @@ export class ScrollControl extends Base {
 		super.layout(skin);
 	}
 
+	/** @protected Clips scrolled content to the viewport so it never bleeds behind semi-transparent scroll bars. */
+	_renderChildren(skin) {
+		const barW = !this._vbar.hidden, barH = !this._hbar.hidden;
+		if (!barW && !barH) return super._renderChildren(skin);
+		const r = skin.renderer, kids = this.children;
+		const clipW = barW ? this._vbar._x : this._w;
+		const clipH = barH ? this._hbar._y : this._h;
+		for (let i = 0; i < kids.length; i++) {
+			const c = kids[i];
+			if (c._hidden) continue;
+			if (c === this._innerPanel) {
+				r.pushClip();
+				r.clipTo(0, 0, Math.max(0, clipW), Math.max(0, clipH));
+				if (r.clipRegionVisible) c.doRender(skin);
+				r.popClip();
+			} else {
+				c.doRender(skin);
+			}
+		}
+	}
+
 	/**
 	 * @param delta vertical wheel movement, 120 per notch, positive towards the top
 	 * @param deltaX horizontal movement (trackpads, tilting wheels, Shift+wheel), positive towards the left
@@ -306,7 +327,7 @@ export class ScrollControl extends Base {
 		const max = ScrollControl.MAX_EXTENT;
 		const barW = vbar.hidden ? 0 : vbar.width, barH = hbar.hidden ? 0 : hbar.height;
 		if (canH) inner.setSize(Math.max(W, Math.min(contentW, max)), Math.max(H, Math.min(contentH, max)));
-		else inner.setSize(W - (barW ? barW - 1 : 0), Math.max(H, Math.min(contentH, max)));
+		else inner.setSize(Math.max(0, W - barW), Math.max(H, Math.min(contentH, max)));
 		if (this.fitWidth) {
 			// The content's height follows from its width, so this settles over the layout passes.
 			for (const child of inner.children) {

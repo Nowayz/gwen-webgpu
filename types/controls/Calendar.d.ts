@@ -7,9 +7,12 @@ import { TextBox } from './TextBox.js';
 declare class DayCell extends Base {
     _calendar: any;
     date: any;
+    _depressed: boolean;
     constructor(calendar: any);
     render(skin: any): void;
-    onMouseClickLeft(_x: any, _y: any, down: any): void;
+    onMouseMoved(): void;
+    onCaptureLost(): void;
+    onMouseClickLeft(x: any, y: any, down: any): void;
 }
 /**
  * A month calendar. Click a day, or use the arrows (days and weeks),

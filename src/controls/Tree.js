@@ -57,7 +57,7 @@ class TreeNodeText extends Button {
 	updateColours() {
 		const skin = this.skin.colors;
 		this.textColor = this.disabled ? skin.button.disabled
-			: this._depressed || this._toggleState ? skin.tree.selected
+			: this.isArmed || this._toggleState ? skin.tree.selected
 			: this.isHovered ? skin.tree.hover : skin.tree.normal;
 	}
 }
@@ -148,7 +148,7 @@ export class TreeNode extends Base {
 
 	layout(skin) {
 		const toggle = this._toggle, inner = this._innerPanel;
-		toggle.setPos(0, (this._title.height - toggle.height) * 0.5);
+		toggle.setPos(0, Math.trunc((this._title.height - toggle.height) * 0.5));
 		if (inner.numChildren === 0) {
 			toggle.hide();
 			toggle.toggleState = false;

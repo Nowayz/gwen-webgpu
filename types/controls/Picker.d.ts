@@ -115,7 +115,7 @@ export declare class DropDown extends Button {
     /** The selected item, when the items were given as an array. */
     get selectedItem(): any;
     get isOpen(): boolean;
-    get isMenuComponent(): boolean;
+    get isMenuComponent(): any;
     /** Opens the list, with `typed` in its box. */
     open(typed?: string): void;
     close(): void;

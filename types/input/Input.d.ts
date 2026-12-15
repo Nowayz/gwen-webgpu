@@ -56,6 +56,9 @@ export declare const Input: {
     handleAccelerator(canvas: any, accel: any): boolean;
     /** @param repeat the host's own key repeat for a key that is still held */
     onKeyEvent(canvas: any, key: any, down: any, repeat?: boolean): any;
-    /** Forgets all held keys, buttons and gestures, e.g. when the page loses focus. */
-    reset(): void;
+    /**
+     * Forgets all held keys, buttons and gestures, e.g. when the page loses focus.
+     * Pass `canvas` when only one host canvas blurred so another canvas's active capture is untouched.
+     */
+    reset(canvas?: any): void;
 };

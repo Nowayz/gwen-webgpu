@@ -39,9 +39,30 @@ export class TabButton extends Button {
 	get isActive() { return !!this._page && this._page.visible; }
 	get #stripDock() { return this._control?.tabStrip.dock ?? Pos.Top; }
 
-	layout(skin) {
+	#syncPadding() {
 		const dock = this.#stripDock;
 		this.set({ padding: dock === Pos.Bottom ? [3, 1, 5, 4] : dock === Pos.Top ? [3, 3, 5, 2] : [3, 2, 5, 2] });
+	}
+
+	/** Natural integer content size without mutating bounds. */
+	_contentSize() {
+		this.#syncPadding();
+		const p = this._padding, t = this._text;
+		t.setPos(p.left, p.top);
+		t.refreshSize();
+		const cw = (t.width + p.left + p.right) | 0;
+		let ch = (t.height + p.top + p.bottom) | 0;
+		if (this._image && ch < this._image.height + 4) ch = (this._image.height + 4) | 0;
+		return [Math.max(1, cw), Math.max(1, ch)];
+	}
+
+	sizeToContents() {
+		const [bw, bh] = this._contentSize();
+		this.setSize(bw, bh);
+	}
+
+	layout(skin) {
+		this.#syncPadding();
 		super.layout(skin);
 	}
 
@@ -72,7 +93,7 @@ export class TabButton extends Button {
 		const active = !!this._page && this._page.visible;
 		const c = this.skin.colors.tab[active ? 'active' : 'inactive'];
 		this.setImageAlpha(active ? 1 : 0.5);
-		this.textColor = this.disabled ? c.disabled : this._depressed ? c.down : this.isHovered ? c.hover : c.normal;
+		this.textColor = this.disabled ? c.disabled : this.isArmed ? c.down : this.isHovered ? c.hover : c.normal;
 	}
 }
 
@@ -81,12 +102,42 @@ export class TabStrip extends Base {
 	constructor(parent, name) {
 		super(parent, name);
 		this._dropMarker = null;
+		this._clipWidth = 0;
 		/** Let the user drag tabs to reorder them or move them between tab controls. */
 		this.allowReorder = false;
 	}
 
 	get shouldClip() { return false; }
 	get buttons() { return this.children.filter(c => c instanceof TabButton); }
+
+	getControlAt(x, y, onlyIfMouseEnabled = true) {
+		if (this._clipWidth > 0 && (x < -this._x || x >= -this._x + this._clipWidth)) return null;
+		return super.getControlAt(x, y, onlyIfMouseEnabled);
+	}
+
+	/** Paint inactive tabs first and the active tab last so neighbouring tabs never clip its border. */
+	_renderChildren(skin) {
+		const paint = () => {
+			let active = null;
+			for (let i = 0; i < this.children.length; i++) {
+				const c = this.children[i];
+				if (c._hidden) continue;
+				if (c instanceof TabButton && c.isActive) active = c;
+				else c.doRender(skin);
+			}
+			active?.doRender(skin);
+		};
+		if (this._clipWidth > 0) {
+			const r = skin.renderer, sx = -this._x;
+			r.pushClip();
+			// Clip overflowing tabs horizontally before the scroll arrows without clipping the active tab's seam bridge.
+			r.clipTo(sx, -16, this._clipWidth, this._h + 32);
+			paint();
+			r.popClip();
+		} else {
+			paint();
+		}
+	}
 
 	/** Docks the strip to an edge of the tab control. */
 	setTabPosition(pos) {
@@ -97,16 +148,20 @@ export class TabStrip extends Base {
 
 	layout(skin) {
 		const horizontal = this._dock === Pos.Top || this._dock === Pos.Bottom;
-		let largestW = 5, largestH = 5, first = true;
-		for (const button of this.buttons) {
-			button.sizeToContents();
-			// Neighbouring tabs share a border.
-			const overlap = first ? 0 : -1;
+		const btns = this.buttons, sizes = new Array(btns.length);
+		let largestW = 5, largestH = 5;
+		for (let i = 0; i < btns.length; i++) {
+			const pair = btns[i]._contentSize();
+			sizes[i] = pair;
+			if (pair[0] > largestW) largestW = pair[0];
+			if (pair[1] > largestH) largestH = pair[1];
+		}
+		for (let i = 0; i < btns.length; i++) {
+			const button = btns[i], [bw, bh] = sizes[i];
+			button.setSize(horizontal ? bw : largestW, horizontal ? largestH : bh);
+			const overlap = i === 0 ? 0 : -1;
 			button.margin = horizontal ? [overlap, 0, 0, 0] : [0, overlap, 0, 0];
 			button.dock = horizontal ? Pos.Left : Pos.Top;
-			largestW = Math.max(largestW, button.width);
-			largestH = Math.max(largestH, button.height);
-			first = false;
 		}
 		if (horizontal) this.setSize(this._w, largestH); else this.setSize(largestW, this._h);
 		super.layout(skin);
@@ -118,11 +173,13 @@ export class TabStrip extends Base {
 		const button = DragAndDrop.sourceControl, tabControl = this._parent;
 		if (!(button instanceof TabButton)) return false;
 		if (tabControl instanceof TabControl && button.tabControl !== tabControl) tabControl.addPage(button);
+		const horizontal = this._dock === Pos.Top || this._dock === Pos.Bottom;
 		const local = this.canvasPosToLocal(x, y);
 		const droppedOn = this.getControlAt(local.x, local.y);
 		if (droppedOn && droppedOn !== this) {
 			const p = droppedOn.canvasPosToLocal(x, y);
-			button.bringNextToControl(droppedOn, p.x > droppedOn.width / 2);
+			const after = horizontal ? p.x > droppedOn.width / 2 : p.y > droppedOn.height / 2;
+			button.bringNextToControl(droppedOn, after);
 		} else {
 			button.bringToFront();
 		}
@@ -132,9 +189,10 @@ export class TabStrip extends Base {
 	dropHoverEnter(_pkg, _x, _y) {
 		this._dropMarker?.dispose();
 		const marker = (this._dropMarker = new Highlight(this));
+		const horizontal = this._dock === Pos.Top || this._dock === Pos.Bottom;
 		marker.mouseInputEnabled = false;
 		marker.includeInSize = false;
-		marker.setSize(3, this._h);
+		marker.setSize(horizontal ? 3 : this._w, horizontal ? this._h : 3);
 	}
 
 	dropHoverLeave(_pkg) {
@@ -145,15 +203,17 @@ export class TabStrip extends Base {
 	dropHover(_pkg, x, y) {
 		const marker = this._dropMarker;
 		if (!marker) return;
+		const horizontal = this._dock === Pos.Top || this._dock === Pos.Bottom;
 		const local = this.canvasPosToLocal(x, y);
 		const over = this.getControlAt(local.x, local.y);
 		marker.bringToFront();
 		if (over && over !== this) {
 			const p = over.canvasPosToLocal(x, y);
 			marker.dock = Pos.None;
-			marker.setBounds(over.x - 1 + (p.x > over.width / 2 ? over.width - 1 : 0), 0, 3, this._h);
+			if (horizontal) marker.setBounds(over.x - 1 + (p.x > over.width / 2 ? over.width - 1 : 0), 0, 3, this._h);
+			else marker.setBounds(0, over.y - 1 + (p.y > over.height / 2 ? over.height - 1 : 0), this._w, 3);
 		} else {
-			marker.dock = Pos.Left;
+			marker.dock = horizontal ? Pos.Left : Pos.Top;
 		}
 	}
 }
@@ -174,11 +234,11 @@ export class TabControl extends Base {
 		this._strip = new TabStrip(this);
 		this._strip.setTabPosition(Pos.Top);
 
-		// Arrows that appear when the tabs do not fit.
+		// Arrows that appear when the tabs do not fit. 15×15 matches the TexturedSkin scroll button sprite.
 		this._scroll = [Pos.Left, Pos.Right].map((dir, i) => {
 			const b = new ScrollBarButton(this);
 			b.direction = dir;
-			b.setSize(14, 14);
+			b.setSize(15, 15);
 			b.onPress.add(() => { this._scrollOffset += i ? 120 : -120; this.invalidate(); });
 			return b;
 		});
@@ -195,7 +255,15 @@ export class TabControl extends Base {
 
 	get doesAllowDrag() { return this._strip.allowReorder; }
 	set allowReorder(b) { this._strip.allowReorder = b; }
+	get tabStripPosition() { return this._strip.dock; }
+	set tabStripPosition(dock) { this._strip.setTabPosition(dock); }
 	setTabStripPosition(dock) { this._strip.setTabPosition(dock); }
+	/** Selects a tab by zero-based index or `TabButton` instance. */
+	selectTab(indexOrButton) {
+		const btn = typeof indexOrButton === 'number' ? this.getTab(indexOrButton) : indexOrButton;
+		if (btn) this.onTabPressed(btn);
+		return btn ?? null;
+	}
 
 	/**
 	 * Adds a tab. Pass a caption (and optionally the page control), or an
@@ -275,10 +343,12 @@ export class TabControl extends Base {
 		left.hidden = right.hidden = !needed;
 		if (!needed) {
 			this._scrollOffset = 0;
+			strip._clipWidth = 0;
 			strip.margin = 0;
 			return;
 		}
-		this._scrollOffset = clamp(this._scrollOffset, 0, tabsWidth - this._w + 32);
+		strip._clipWidth = Math.max(0, this._w - 32);
+		this._scrollOffset = Math.round(clamp(this._scrollOffset, 0, tabsWidth - this._w + 32));
 		strip.margin = [-this._scrollOffset, 0, 0, 0];
 		const y = strip.y + Math.max(0, Math.round((strip.height - left.height) / 2));
 		left.setPos(this._w - 30, y);

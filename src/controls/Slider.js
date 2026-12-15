@@ -12,6 +12,7 @@ export class SliderBar extends Dragger {
 		this.target = this;
 		this.restrictToParent = true;
 	}
+	get shouldClip() { return false; }
 	render(skin) { skin.drawSlideButton(this, this._depressed, this.horizontal); }
 }
 
@@ -49,18 +50,21 @@ export class Slider extends Base {
 
 	/** The current value, between min and max. */
 	get value() { return this._min + this._fraction * (this._max - this._min); }
-	set value(v) {
+	set value(v) { this.setValue(v, true); }
+
+	/** Sets the value, optionally firing `onValueChanged`. */
+	setValue(v, fire = true) {
 		const span = this._max - this._min;
-		this.#setFraction(span ? (clamp(Number(v) || 0, Math.min(this._min, this._max), Math.max(this._min, this._max)) - this._min) / span : 0);
+		this.#setFraction(span ? (clamp(Number(v) || 0, Math.min(this._min, this._max), Math.max(this._min, this._max)) - this._min) / span : 0, fire);
 		this.redraw();
 	}
 
-	#setFraction(f) {
+	#setFraction(f, fire = true) {
 		if (this.clampToNotches && this.notchCount > 0) f = Math.floor(f * this.notchCount + 0.5) / this.notchCount;
 		f = clamp(f, 0, 1);
 		if (this._fraction !== f) {
 			this._fraction = f;
-			this.onValueChanged.call(this);
+			if (fire) this.onValueChanged.call(this);
 		}
 		this.updateBarFromValue();
 	}
@@ -87,9 +91,10 @@ export class Slider extends Base {
 
 	// Clicking the track jumps the knob there and starts dragging it.
 	onMouseClickLeft(x, y, down) {
+		if (!down || this.disabled) return;
 		const p = this.canvasPosToLocal(x, y), bar = this._bar;
 		if (this._horizontal) bar.moveTo(p.x - bar.width * 0.5, bar.y); else bar.moveTo(bar.x, p.y - bar.height * 0.5);
-		bar.onMouseClickLeft(x, y, down);
+		bar.onMouseClickLeft(x, y, true);
 		this.#setFraction(this.calculateValue());
 	}
 

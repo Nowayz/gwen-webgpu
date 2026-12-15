@@ -54,6 +54,7 @@ export declare class BaseScrollBar extends Base {
     scrollToStart(): void;
     scrollToEnd(): void;
     onCaptureLost(): void;
+    onMouseMoved(): void;
     onMouseClickLeft(x: any, y: any, down: any): void;
     get scrolledAmount(): number;
     /**

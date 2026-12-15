@@ -8,8 +8,11 @@ export declare class Button extends Label {
     _imageGutter: number;
     _centerImage: boolean;
     _depressed: boolean;
+    _pressButton: number;
     _keyHeld: boolean;
     _toggleState: boolean;
+    /** @type {'left'|'right'|null} @internal */
+    _joinSide: 'left' | 'right' | null;
     /** A toggle button flips its toggleState on every press. */
     isToggle: boolean;
     _onPress: Event;

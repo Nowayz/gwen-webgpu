@@ -124,6 +124,15 @@ export declare class Renderer {
     drawCircle(cx: any, cy: any, radius: any, fill: any, border?: any, borderWidth?: number): void;
     /** Connected line segments through `points` = [x0, y0, x1, y1, …]. */
     drawPolyline(points: any, width: any, color: any): void;
+    /**
+     * Anti-aliased closed polygon through `points` = [x0, y0, x1, y1, …].
+     * @param {number[]} points interleaved vertex coordinates (at least 3 vertices / 6 numbers)
+     * @param {Color|null} fill fill colour, or null for an outline only
+     * @param {Color|null} [border] outline colour
+     * @param {number} [borderWidth] outline width
+     * @param {Color|null} [fillBottom] when given, the fill is a vertical gradient from `fill` to this
+     */
+    drawPolygon(points: number[], fill: Color | null, border?: Color | null, borderWidth?: number, fillBottom?: Color | null): void;
     /** Circular arc from angle `a0` to `a1` (radians, 0 = right, clockwise in screen space). */
     drawArc(cx: any, cy: any, radius: any, a0: any, a1: any, width: any, color: any): void;
     /**

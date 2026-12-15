@@ -12,7 +12,7 @@ export class ScrollBarButton extends Button {
 		/** One of Pos.Top / Bottom / Left / Right. */
 		this.direction = Pos.Top;
 	}
-	render(skin) { skin.drawScrollButton(this, this.direction, this._depressed, this.isHovered, this.disabled); }
+	render(skin) { skin.drawScrollButton(this, this.direction, this.isArmed, this.isHovered, this.disabled); }
 }
 
 /** The draggable thumb of a scroll bar. */
@@ -88,7 +88,7 @@ export class BaseScrollBar extends Base {
 		return (this._depressed ? this._viewableSize : this.nudgeDistance) / this._contentSize;
 	}
 
-	render(skin) { skin.drawScrollBar(this, this._horizontal, this._depressed); }
+	render(skin) { skin.drawScrollBar(this, this._horizontal, this._depressed && this.isHovered); }
 
 	layout(_skin) {
 		const [first, second] = this._buttons, bar = this._bar, size = this.buttonSize;
@@ -124,17 +124,25 @@ export class BaseScrollBar extends Base {
 		this.redraw();
 	}
 
+	onMouseMoved() {
+		if (this._depressed) this.redraw();
+	}
+
 	// Clicking the track pages towards the click.
 	onMouseClickLeft(x, y, down) {
+		if (this.disabled) return;
 		if (down) {
 			this._depressed = true;
 			State.mouseFocus = this;
 		} else {
-			const p = this.canvasPosToLocal(x, y), at = this._horizontal ? p.x : p.y;
-			if (at < this.barPos) this.nudge(-1);
-			else if (at > this.barPos + this.barSize) this.nudge(1);
+			if (!this._depressed) return;
+			if (this.containsCanvasPoint(x, y)) {
+				const p = this.canvasPosToLocal(x, y), at = this._horizontal ? p.x : p.y;
+				if (at < this.barPos) this.nudge(-1);
+				else if (at > this.barPos + this.barSize) this.nudge(1);
+			}
 			this._depressed = false;
-			State.mouseFocus = null;
+			if (State.mouseFocus === this) State.mouseFocus = null;
 		}
 		this.redraw();
 	}

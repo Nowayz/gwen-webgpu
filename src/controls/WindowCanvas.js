@@ -102,8 +102,8 @@ export class WindowCanvas extends Canvas {
 	}
 
 	resizeWindow(width, height) {
-		this.element.style.width = `${width}px`;
-		this.element.style.height = `${height}px`;
+		this.element.style.width = `${Math.round(width)}px`;
+		this.element.style.height = `${Math.round(height)}px`;
 		this.host.resize();
 	}
 

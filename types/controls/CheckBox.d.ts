@@ -32,9 +32,14 @@ declare class LabeledToggle extends Base {
     set value(v: any);
 }
 export declare class CheckBoxWithLabel extends LabeledToggle {
+    _keyHeld: boolean;
     constructor(parent: any, name: any);
     get checkbox(): any;
+    get onCheckChanged(): any;
+    get onChecked(): any;
+    get onUnChecked(): any;
     onKeySpace(down: any): boolean;
+    onLostKeyboardFocus(): void;
 }
 export declare class RadioButton extends CheckBox {
     render(skin: any): void;

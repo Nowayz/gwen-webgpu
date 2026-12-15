@@ -65,6 +65,8 @@ export declare class WindowControl extends ResizableControl {
     constructor(parent: any, name: any);
     get title(): string;
     set title(text: string);
+    get padding(): Readonly<import("../index.js").Margin>;
+    set padding(p: Readonly<import("../index.js").Margin>);
     get closable(): boolean;
     set closable(b: boolean);
     renderFocus(_skin: any): void;
